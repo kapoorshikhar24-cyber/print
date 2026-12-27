@@ -8,6 +8,16 @@
 
 <div class="alert-box" id="alertBox" role="alert"></div>
 
+<div id="activeSessionCard" style="display:none;margin-bottom:1.1rem;padding:1rem 1.05rem;border-radius:14px;background:#eef2ff;border:1.5px solid #c7d2fe;">
+  <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#4f46e5;">Active 15-Minute Session</div>
+  <div style="font-size:1.02rem;font-weight:800;margin:0.25rem 0;color:#0f172a;" id="activeSessionName">Welcome back!</div>
+  <div style="font-size:0.86rem;color:#475569;margin-bottom:0.75rem;" id="activeSessionMeta">You can upload and print multiple PDFs without re-entering your details.</div>
+  <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
+    <a class="btn-u btn-u-primary" style="min-height:42px;font-size:0.9rem;" href="{{ url_for('print_step_upload', station=station) }}">Upload Another PDF →</a>
+    <button type="button" class="btn-u btn-u-back" style="min-height:42px;font-size:0.86rem;" id="switchUserBtn">Switch User</button>
+  </div>
+</div>
+
 <form id="step1Form" novalidate>
   <div class="field">
     <label for="userName">Your Name</label>
@@ -56,7 +66,64 @@
     alertBox.classList.add('show');
   }
 
-  function goNext() {
+  // Show notice if redirected after 15-minute session expired
+  if (new URLSearchParams(window.location.search).get('expired') === '1') {
+    showErr('Your 15-minute session expired. Please enter your name and mobile number again.');
+  }
+
+  // Check if customer already has a valid 15-minute server token
+  const activeCard = document.getElementById('activeSessionCard');
+  const activeName = document.getElementById('activeSessionName');
+  const activeMeta = document.getElementById('activeSessionMeta');
+
+  function fmtLeft(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  fetch('/api/customer/session', {
+    headers: saved.customer_token ? { 'X-Customer-Token': saved.customer_token } : {},
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((sess) => {
+      if (!sess || !sess.active) return;
+      saveState({
+        customer_token: sess.token,
+        customer_name: sess.customer_name,
+        customer_phone: sess.customer_phone,
+        session_expires_at: sess.expires_at,
+      });
+      nameEl.value = sess.customer_name;
+      phoneEl.value = sess.customer_phone;
+      activeCard.style.display = 'block';
+      activeName.textContent = `Logged in as ${sess.customer_name}`;
+      let left = Number(sess.remaining_seconds || 0);
+      activeMeta.textContent = `${fmtLeft(left)} remaining — print multiple PDFs without refilling details.`;
+      setInterval(() => {
+        left -= 1;
+        if (left <= 0) {
+          activeCard.style.display = 'none';
+          sessionStorage.removeItem(STORAGE_KEY);
+          showErr('Your 15-minute session expired. Please enter your name and mobile number again.');
+          return;
+        }
+        activeMeta.textContent = `${fmtLeft(left)} remaining — print multiple PDFs without refilling details.`;
+      }, 1000);
+    })
+    .catch(() => {});
+
+  document.getElementById('switchUserBtn').addEventListener('click', async () => {
+    try {
+      await fetch('/api/customer/session/logout', { method: 'POST' });
+    } catch (_e) {}
+    sessionStorage.removeItem(STORAGE_KEY);
+    activeCard.style.display = 'none';
+    nameEl.value = '';
+    phoneEl.value = '';
+    nameEl.focus();
+  });
+
+  async function goNext() {
     alertBox.classList.remove('show');
     const name = nameEl.value.trim();
     const phone = phoneEl.value.trim();
@@ -70,8 +137,33 @@
       phoneEl.focus();
       return;
     }
-    saveState({ customer_name: name, customer_phone: phone });
-    window.location.href = `/print/upload?station=${encodeURIComponent(station)}`;
+    nextBtn.disabled = true;
+    nextBtn.textContent = 'Starting session…';
+    try {
+      const res = await fetch('/api/customer/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customer_name: name, customer_phone: phone, station }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showErr(data.error || 'Could not start session.');
+        nextBtn.disabled = false;
+        nextBtn.textContent = 'Next →';
+        return;
+      }
+      saveState({
+        customer_token: data.token,
+        customer_name: data.customer_name,
+        customer_phone: data.customer_phone,
+        session_expires_at: data.expires_at,
+      });
+      window.location.href = `/print/upload?station=${encodeURIComponent(station)}`;
+    } catch (_e) {
+      showErr('Network error. Please try again.');
+      nextBtn.disabled = false;
+      nextBtn.textContent = 'Next →';
+    }
   }
 
   nextBtn.addEventListener('click', goNext);

@@ -30,6 +30,24 @@
   </div>
   <button type="button" class="file-change-btn" id="changeBtn">Change</button>
 </div>
+
+<!-- Inline Touch/Mouse Image Cropper (zero external libraries) -->
+<div id="cropCard" hidden style="margin-top:0.85rem;border:1.5px solid #c7d2fe;border-radius:14px;background:#f8fafc;padding:0.9rem;">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.5rem;">
+    <strong style="font-size:0.92rem;color:#0f172a;">Select area to print</strong>
+    <span id="cropDims" style="font-size:0.75rem;color:#64748b;font-weight:600;">Drag corners</span>
+  </div>
+  <div style="font-size:0.78rem;color:#475569;margin-bottom:0.6rem;">Drag the 4 corners to frame only the document you want scanned &amp; printed.</div>
+  <div style="position:relative;width:100%;background:#0f172a;border-radius:10px;overflow:hidden;touch-action:none;text-align:center;">
+    <canvas id="cropCanvas" style="display:block;width:100%;height:auto;max-height:380px;margin:0 auto;touch-action:none;cursor:crosshair;"></canvas>
+  </div>
+  <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.7rem;">
+    <button type="button" class="btn-u btn-u-back" id="cropRotateBtn" style="min-height:40px;font-size:0.82rem;padding:0 0.75rem;">↻ Rotate</button>
+    <button type="button" class="btn-u btn-u-back" id="cropResetBtn" style="min-height:40px;font-size:0.82rem;padding:0 0.75rem;">Full Image</button>
+    <button type="button" class="btn-u btn-u-back" id="cropCancelBtn" style="min-height:40px;font-size:0.82rem;padding:0 0.75rem;">Cancel</button>
+  </div>
+  <button type="button" class="btn-u btn-u-primary" id="cropConfirmBtn" style="width:100%;margin-top:0.65rem;min-height:46px;font-size:0.95rem;">Crop &amp; Upload Selected Area →</button>
+</div>
 {% endblock %}
 
 {% block bottom_bar %}
@@ -102,7 +120,7 @@
       .catch(() => {});
   }
 
-  async function uploadFile(file) {
+  async function uploadFile(file, skipCrop = false) {
     alertBox.classList.remove('show');
     if (!file) return;
     const allowed = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
@@ -112,10 +130,17 @@
       return;
     }
 
+    // For images, open the interactive cropper first so user can pick the exact area to print
+    if (!skipCrop && !lowName.endsWith('.pdf')) {
+      openImageCropper(file);
+      return;
+    }
+
+    cropCard.hidden = true;
     uploadZone.hidden = true;
     fileCard.hidden = false;
     fileName.textContent = file.name;
-    fileMeta.textContent = lowName.endsWith('.pdf') ? 'Uploading & reading pages…' : 'Converting image to PDF…';
+    fileMeta.textContent = lowName.endsWith('.pdf') ? 'Uploading & reading pages…' : 'Converting cropped image to PDF…';
     nextBtn.disabled = true;
 
     const fd = new FormData();
@@ -145,6 +170,221 @@
       showErr('Upload failed. Please check your connection and try again.');
     }
   }
+
+  // Interactive Canvas Image Cropper (touch + mouse)
+  const cropCard = document.getElementById('cropCard');
+  const cropCanvas = document.getElementById('cropCanvas');
+  const cropDims = document.getElementById('cropDims');
+  const cropCtx = cropCanvas.getContext('2d');
+  let cropFile = null;
+  let cropImg = null;
+  let cropRotation = 0; // 0, 90, 180, 270
+  let cropRect = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 }; // normalized 0..1
+  let dragMode = null; // 'nw','ne','sw','se','move'
+  let dragStart = null;
+  let startRect = null;
+
+  function getRotatedCanvas() {
+    const off = document.createElement('canvas');
+    const swapped = cropRotation % 180 !== 0;
+    off.width = swapped ? cropImg.naturalHeight : cropImg.naturalWidth;
+    off.height = swapped ? cropImg.naturalWidth : cropImg.naturalHeight;
+    const octx = off.getContext('2d');
+    octx.fillStyle = '#ffffff';
+    octx.fillRect(0, 0, off.width, off.height);
+    octx.translate(off.width / 2, off.height / 2);
+    octx.rotate((cropRotation * Math.PI) / 180);
+    octx.drawImage(cropImg, -cropImg.naturalWidth / 2, -cropImg.naturalHeight / 2);
+    return off;
+  }
+
+  function renderCrop() {
+    if (!cropImg) return;
+    const rotated = getRotatedCanvas();
+    const maxW = 720;
+    const scale = Math.min(1, maxW / rotated.width);
+    cropCanvas.width = Math.max(1, Math.round(rotated.width * scale));
+    cropCanvas.height = Math.max(1, Math.round(rotated.height * scale));
+    const cw = cropCanvas.width;
+    const ch = cropCanvas.height;
+
+    cropCtx.drawImage(rotated, 0, 0, cw, ch);
+
+    const rx = cropRect.x * cw;
+    const ry = cropRect.y * ch;
+    const rw = cropRect.w * cw;
+    const rh = cropRect.h * ch;
+
+    // Dim outside area
+    cropCtx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+    cropCtx.fillRect(0, 0, cw, ry);
+    cropCtx.fillRect(0, ry + rh, cw, ch - (ry + rh));
+    cropCtx.fillRect(0, ry, rx, rh);
+    cropCtx.fillRect(rx + rw, ry, cw - (rx + rw), rh);
+
+    // Selection border + subtle rule-of-thirds grid
+    cropCtx.strokeStyle = '#ffffff';
+    cropCtx.lineWidth = 2.5;
+    cropCtx.strokeRect(rx, ry, rw, rh);
+
+    cropCtx.strokeStyle = 'rgba(255,255,255,0.35)';
+    cropCtx.lineWidth = 1;
+    for (let i = 1; i <= 2; i++) {
+      cropCtx.beginPath();
+      cropCtx.moveTo(rx + (rw * i) / 3, ry);
+      cropCtx.lineTo(rx + (rw * i) / 3, ry + rh);
+      cropCtx.moveTo(rx, ry + (rh * i) / 3);
+      cropCtx.lineTo(rx + rw, ry + (rh * i) / 3);
+      cropCtx.stroke();
+    }
+
+    // 4 Corner handles
+    const hs = Math.max(12, Math.round(cw * 0.032));
+    const corners = [
+      [rx, ry], [rx + rw, ry], [rx, ry + rh], [rx + rw, ry + rh],
+    ];
+    cropCtx.fillStyle = '#4f46e5';
+    cropCtx.strokeStyle = '#ffffff';
+    cropCtx.lineWidth = 2.5;
+    for (const [cx, cy] of corners) {
+      cropCtx.beginPath();
+      cropCtx.arc(cx, cy, hs / 1.5, 0, Math.PI * 2);
+      cropCtx.fill();
+      cropCtx.stroke();
+    }
+
+    const outW = Math.round(cropRect.w * rotated.width);
+    const outH = Math.round(cropRect.h * rotated.height);
+    cropDims.textContent = `${outW} × ${outH} px`;
+  }
+
+  function openImageCropper(file) {
+    cropFile = file;
+    cropRotation = 0;
+    cropRect = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        cropImg = img;
+        uploadZone.hidden = true;
+        fileCard.hidden = true;
+        nextBtn.disabled = true;
+        cropCard.hidden = false;
+        renderCrop();
+      };
+      img.onerror = () => showErr('Could not load image preview.');
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function canvasPoint(e) {
+    const r = cropCanvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) / r.width,
+      y: (e.clientY - r.top) / r.height,
+    };
+  }
+
+  cropCanvas.addEventListener('pointerdown', (e) => {
+    if (!cropImg) return;
+    const p = canvasPoint(e);
+    const tol = 0.065;
+    const { x, y, w, h } = cropRect;
+    const near = (ax, ay) => Math.hypot(p.x - ax, p.y - ay) < tol;
+    if (near(x, y)) dragMode = 'nw';
+    else if (near(x + w, y)) dragMode = 'ne';
+    else if (near(x, y + h)) dragMode = 'sw';
+    else if (near(x + w, y + h)) dragMode = 'se';
+    else if (p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h) dragMode = 'move';
+    else dragMode = null;
+
+    if (dragMode) {
+      e.preventDefault();
+      cropCanvas.setPointerCapture(e.pointerId);
+      dragStart = p;
+      startRect = { ...cropRect };
+    }
+  });
+
+  cropCanvas.addEventListener('pointermove', (e) => {
+    if (!dragMode || !dragStart) return;
+    e.preventDefault();
+    const p = canvasPoint(e);
+    const dx = p.x - dragStart.x;
+    const dy = p.y - dragStart.y;
+    const minSz = 0.08;
+    let { x, y, w, h } = startRect;
+
+    if (dragMode === 'move') {
+      x = Math.max(0, Math.min(1 - w, x + dx));
+      y = Math.max(0, Math.min(1 - h, y + dy));
+    } else if (dragMode === 'nw') {
+      const nx = Math.max(0, Math.min(x + w - minSz, x + dx));
+      const ny = Math.max(0, Math.min(y + h - minSz, y + dy));
+      w += x - nx; h += y - ny; x = nx; y = ny;
+    } else if (dragMode === 'ne') {
+      const ny = Math.max(0, Math.min(y + h - minSz, y + dy));
+      w = Math.max(minSz, Math.min(1 - x, w + dx));
+      h += y - ny; y = ny;
+    } else if (dragMode === 'sw') {
+      const nx = Math.max(0, Math.min(x + w - minSz, x + dx));
+      w += x - nx; x = nx;
+      h = Math.max(minSz, Math.min(1 - y, h + dy));
+    } else if (dragMode === 'se') {
+      w = Math.max(minSz, Math.min(1 - x, w + dx));
+      h = Math.max(minSz, Math.min(1 - y, h + dy));
+    }
+    cropRect = { x, y, w, h };
+    renderCrop();
+  });
+
+  const endDrag = () => { dragMode = null; dragStart = null; };
+  cropCanvas.addEventListener('pointerup', endDrag);
+  cropCanvas.addEventListener('pointercancel', endDrag);
+
+  document.getElementById('cropRotateBtn').addEventListener('click', () => {
+    cropRotation = (cropRotation + 90) % 360;
+    cropRect = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
+    renderCrop();
+  });
+  document.getElementById('cropResetBtn').addEventListener('click', () => {
+    cropRect = { x: 0, y: 0, w: 1, h: 1 };
+    renderCrop();
+  });
+  document.getElementById('cropCancelBtn').addEventListener('click', () => {
+    cropCard.hidden = true;
+    uploadZone.hidden = false;
+    cropImg = null;
+    pdfFile.value = '';
+  });
+  document.getElementById('cropConfirmBtn').addEventListener('click', () => {
+    if (!cropImg || !cropFile) return;
+    const rotated = getRotatedCanvas();
+    const sx = Math.round(cropRect.x * rotated.width);
+    const sy = Math.round(cropRect.y * rotated.height);
+    const sw = Math.max(1, Math.round(cropRect.w * rotated.width));
+    const sh = Math.max(1, Math.round(cropRect.h * rotated.height));
+
+    const out = document.createElement('canvas');
+    out.width = sw;
+    out.height = sh;
+    const outCtx = out.getContext('2d');
+    outCtx.fillStyle = '#ffffff';
+    outCtx.fillRect(0, 0, sw, sh);
+    outCtx.drawImage(rotated, sx, sy, sw, sh, 0, 0, sw, sh);
+
+    const stem = cropFile.name.replace(/\.[^.]+$/, '') || 'scan';
+    out.toBlob((blob) => {
+      if (!blob) {
+        showErr('Could not crop image.');
+        return;
+      }
+      const croppedFile = new File([blob], `${stem}.jpg`, { type: 'image/jpeg' });
+      uploadFile(croppedFile, true);
+    }, 'image/jpeg', 0.92);
+  });
 
   uploadZone.addEventListener('click', () => pdfFile.click());
   uploadZone.addEventListener('keydown', (e) => {

@@ -1,0 +1,30 @@
+PRINTFLOW EXPRESS — WINDOWS 10 32-BIT PORTABLE (NO PYTHON REQUIRED)
+==================================================================
+
+This package bundles its own 32-bit (x86) Python 3.12.8 runtime inside "python32\".
+You do NOT need to install Python on the Windows 10 32-bit laptop.
+
+HOW TO RUN:
+1. Extract (Unzip) "PrintFlowExpress_Win10_32bit.zip" to a folder
+   (for example: Desktop\PrintFlowExpress or C:\PrintFlowExpress).
+   Right-click the zip -> "Extract All..." -> Extract.
+
+2. Open the extracted folder and double-click:
+   Start_PrintFlow.bat
+
+3. If Windows Firewall asks for permission, check "Private networks"
+   and click "Allow access".
+
+4. Open the Admin Console in your browser:
+   http://127.0.0.1:5000/admin
+   - First visit asks you to create your Admin Username & Password/PIN.
+   - Go to "Printer & Security" -> select your connected printer -> Save.
+
+5. Customers on the same Wi-Fi scan the QR code from Admin -> "QR & Poster"
+   (or open http://<SERVER-LAN-IP>:5000/print).
+
+NOTE FOR SILENT PRINTING ON 32-BIT WINDOWS 10:
+PySide6 (Qt 6) does not have a 32-bit Windows version.
+For silent paper printing without popups on 32-bit Windows 10, install:
+  SumatraPDF (32-bit)  ->  https://www.sumatrapdfreader.org/download-free-pdf-viewer
+PrintFlow detects and uses SumatraPDF automatically!

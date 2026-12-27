@@ -120,6 +120,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          customer_token: state.customer_token || '',
           customer_name: state.customer_name,
           customer_phone: state.customer_phone,
           station,
@@ -135,13 +136,26 @@
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.session_expired) {
+          sessionStorage.removeItem(STORAGE_KEY);
+          window.location.replace(`/print?station=${encodeURIComponent(station)}&expired=1`);
+          return;
+        }
         alertBox.textContent = data.error || 'Could not submit print request.';
         alertBox.classList.add('show');
         submitBtn.disabled = false;
         submitBtn.textContent = 'Apply for Print';
         return;
       }
-      sessionStorage.removeItem(STORAGE_KEY);
+      // Keep the 15-minute customer token & details so user can print multiple PDFs!
+      const keep = {
+        station,
+        customer_token: state.customer_token || '',
+        customer_name: state.customer_name || '',
+        customer_phone: state.customer_phone || '',
+        session_expires_at: state.session_expires_at || '',
+      };
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(keep));
       window.location.href = data.job.status_url;
     } catch (_e) {
       alertBox.textContent = 'Network error. Please try again.';

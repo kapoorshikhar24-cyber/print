@@ -313,7 +313,17 @@
         ? 'SumatraPDF (Silent)'
         : data.qt_pdf_available
           ? 'QtPdf Direct Print (Silent)'
-          : 'Windows ShellExecute';
+          : 'No Silent Engine';
+      const engBanner = document.getElementById('engineWarningBanner');
+      const engText = document.getElementById('engineWarningText');
+      if (engBanner && engText) {
+        if (data.print_engine_ready === false && data.print_engine_warning) {
+          engText.textContent = data.print_engine_warning;
+          engBanner.style.display = 'block';
+        } else {
+          engBanner.style.display = 'none';
+        }
+      }
     } catch (_e) {
       printerEngineBadge.textContent = 'Unavailable';
     }

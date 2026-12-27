@@ -4,16 +4,21 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+
 try:
     from dotenv import load_dotenv
-    load_dotenv(Path(__file__).resolve().parent / ".env")
+    load_dotenv(BASE_DIR / ".env")
 except ImportError:
     pass
 
-BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = Path(os.environ.get("PRINTFLOW_UPLOAD_DIR", BASE_DIR / "uploads"))
 PRINTED_DIR = Path(os.environ.get("PRINTFLOW_PRINTED_DIR", BASE_DIR / "printed_output"))
 TEMP_DIR = Path(os.environ.get("PRINTFLOW_TEMP_DIR", BASE_DIR / "temp"))

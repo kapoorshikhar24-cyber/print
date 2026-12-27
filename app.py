@@ -109,7 +109,15 @@ logger = logging.getLogger("printflow")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO, format="[printflow] %(levelname)s: %(message)s")
 
-app = Flask(__name__)
+if getattr(sys, "frozen", False):
+    _bundle_dir = Path(getattr(sys, "_MEIPASS", BASE_DIR))
+    app = Flask(
+        __name__,
+        template_folder=str(_bundle_dir / "templates"),
+        static_folder=str(_bundle_dir / "static"),
+    )
+else:
+    app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB max PDF
 app.config["SECRET_KEY"] = os.environ.get("PRINTFLOW_SECRET", secrets.token_hex(24))
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=8)
@@ -202,6 +210,18 @@ def init_db() -> None:
             printer TEXT NOT NULL DEFAULT '',
             method TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS customer_sessions (
+            token TEXT PRIMARY KEY,
+            customer_name TEXT NOT NULL,
+            customer_phone TEXT NOT NULL DEFAULT '',
+            station TEXT NOT NULL DEFAULT 'Counter 1',
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
         )
         """
     )
@@ -723,21 +743,39 @@ def list_system_printers() -> dict[str, Any]:
         except Exception:
             pass
 
+    sumatra_path = find_sumatra_pdf()
+    qt_ok = has_qt_pdf_printer()
+    has_lp = shutil.which("lp") is not None
+    engine_ready = bool(sumatra_path or qt_ok or has_lp)
+    engine_warning = ""
+    if not engine_ready:
+        engine_warning = (
+            "No silent PDF print engine found on this PC. Install SumatraPDF "
+            "(or place portable SumatraPDF.exe inside the 'tools\\' folder) for reliable silent printing."
+        )
+
     return {
         "default_printer": default_printer,
         "printers": printers,
         "platform": sys.platform,
-        "sumatra_installed": find_sumatra_pdf() is not None,
-        "qt_pdf_available": has_qt_pdf_printer(),
+        "sumatra_installed": sumatra_path is not None,
+        "sumatra_path": sumatra_path or "",
+        "qt_pdf_available": qt_ok,
+        "print_engine_ready": engine_ready,
+        "print_engine_warning": engine_warning,
     }
 
 
 def find_sumatra_pdf() -> str | None:
-    """Locate SumatraPDF executable on Windows for silent CLI printing."""
+    """Locate SumatraPDF executable on Windows (checks bundled tools\\ folder first)."""
     if sys.platform != "win32":
         return None
     local_app = os.environ.get("LOCALAPPDATA", "")
     candidates = [
+        str(BASE_DIR / "tools" / "SumatraPDF.exe"),
+        str(BASE_DIR / "tools" / "SumatraPDF-32.exe"),
+        str(BASE_DIR / "SumatraPDF.exe"),
+        str(BASE_DIR / "SumatraPDF-32.exe"),
         shutil.which("SumatraPDF.exe"),
         str(Path(local_app) / "SumatraPDF" / "SumatraPDF.exe") if local_app else None,
         r"C:\Program Files\SumatraPDF\SumatraPDF.exe",
@@ -1021,7 +1059,11 @@ def dispatch_print_job(job_row: sqlite3.Row, printer_name: str = "") -> dict[str
                 "ok": False,
                 "fallback": "browser_print",
                 "preview_url": url_for("serve_job_file", token=job_row["token"]),
-                "error": f"No PDF print handler registered in Windows ({exc}).",
+                "error": (
+                    "No silent PDF print engine found. Install SumatraPDF "
+                    "(or copy portable SumatraPDF.exe into the 'tools\\' folder), "
+                    f"then click Retry. (Windows detail: {exc})"
+                ),
             }
 
     # 3. CUPS fallback (macOS / Linux)
@@ -1999,6 +2041,122 @@ def serve_draft_file(draft_id: str):
     )
 
 
+CUSTOMER_SESSION_MINUTES = 15
+
+
+def _extract_customer_token() -> str:
+    return (
+        request.headers.get("X-Customer-Token")
+        or request.cookies.get("pf_cust_token")
+        or request.args.get("customer_token")
+        or ""
+    ).strip()
+
+
+def _serialize_customer_session(row: sqlite3.Row) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    try:
+        exp = datetime.fromisoformat(row["expires_at"])
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+    except Exception:
+        exp = now
+    remaining = max(0, int((exp - now).total_seconds()))
+    return {
+        "active": remaining > 0,
+        "token": row["token"],
+        "customer_name": row["customer_name"],
+        "customer_phone": row["customer_phone"],
+        "station": row["station"],
+        "created_at": row["created_at"],
+        "expires_at": row["expires_at"],
+        "remaining_seconds": remaining,
+    }
+
+
+def get_valid_customer_session(db: sqlite3.Connection, token: str) -> dict[str, Any] | None:
+    tok = (token or "").strip()
+    if not tok:
+        return None
+    row = db.execute("SELECT * FROM customer_sessions WHERE token = ?", (tok,)).fetchone()
+    if row is None:
+        return None
+    data = _serialize_customer_session(row)
+    if not data["active"]:
+        db.execute("DELETE FROM customer_sessions WHERE token = ?", (tok,))
+        db.commit()
+        return None
+    return data
+
+
+@app.route("/api/customer/session", methods=["GET", "POST"])
+def api_customer_session():
+    """Manage 15-minute single-user customer login tokens for multi-PDF printing."""
+    db = get_db()
+    now = datetime.now(timezone.utc)
+    # Opportunistic cleanup of expired customer tokens
+    db.execute("DELETE FROM customer_sessions WHERE expires_at <= ?", (now.isoformat(),))
+    db.commit()
+
+    if request.method == "GET":
+        tok = _extract_customer_token()
+        sess = get_valid_customer_session(db, tok)
+        if sess is None:
+            return jsonify({"active": False, "expired": bool(tok)}), 401
+        return jsonify(sess)
+
+    settings = get_settings()
+    if not _shop_is_open(settings):
+        return jsonify({
+            "error": str(settings.get("shop_closed_message") or "We are currently closed."),
+            "shop_closed": True,
+        }), 403
+
+    payload = request.get_json(silent=True) or {}
+    name = str(payload.get("customer_name") or "").strip()[:80]
+    phone = str(payload.get("customer_phone") or "").strip()[:32]
+    station = str(payload.get("station") or settings.get("default_station", "Counter 1")).strip()[:60] or "Counter 1"
+
+    if not name:
+        return jsonify({"error": "Please enter your name."}), 400
+    if not phone or len(re.sub(r"\D", "", phone)) < 6:
+        return jsonify({"error": "Please enter a valid mobile number."}), 400
+
+    tok = f"CS-{secrets.token_urlsafe(12)}"
+    expires = now + timedelta(minutes=CUSTOMER_SESSION_MINUTES)
+    db.execute(
+        """
+        INSERT INTO customer_sessions (token, customer_name, customer_phone, station, created_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (tok, name, phone, station, now.isoformat(), expires.isoformat()),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM customer_sessions WHERE token = ?", (tok,)).fetchone()
+    data = _serialize_customer_session(row)
+    resp = jsonify(data)
+    resp.set_cookie(
+        "pf_cust_token",
+        tok,
+        max_age=CUSTOMER_SESSION_MINUTES * 60,
+        httponly=True,
+        samesite="Lax",
+    )
+    return resp, 201
+
+
+@app.route("/api/customer/session/logout", methods=["POST"])
+def api_customer_session_logout():
+    db = get_db()
+    tok = _extract_customer_token()
+    if tok:
+        db.execute("DELETE FROM customer_sessions WHERE token = ?", (tok,))
+        db.commit()
+    resp = jsonify({"ok": True})
+    resp.delete_cookie("pf_cust_token")
+    return resp
+
+
 @app.route("/api/draft/<draft_id>/submit", methods=["POST"])
 def api_draft_submit(draft_id: str):
     settings_check = get_settings()
@@ -2013,8 +2171,24 @@ def api_draft_submit(draft_id: str):
         return jsonify({"error": "Your uploaded file expired. Please upload it again."}), 404
 
     payload = request.get_json(silent=True) or {}
-    customer_name = str(payload.get("customer_name") or "").strip()
-    customer_phone = str(payload.get("customer_phone") or "").strip()[:32]
+    # If a 15-minute customer token is present (cookie/header/body), enforce it strictly
+    cust_token = (
+        str(payload.get("customer_token") or "").strip()
+        or request.headers.get("X-Customer-Token", "").strip()
+        or request.cookies.get("pf_cust_token", "").strip()
+    )
+    if cust_token:
+        cust_sess = get_valid_customer_session(db, cust_token)
+        if cust_sess is None:
+            return jsonify({
+                "error": "Your 15-minute session has expired. Please enter your name and number again.",
+                "session_expired": True,
+            }), 401
+        customer_name = cust_sess["customer_name"]
+        customer_phone = cust_sess["customer_phone"]
+    else:
+        customer_name = str(payload.get("customer_name") or "").strip()
+        customer_phone = str(payload.get("customer_phone") or "").strip()[:32]
     customer_email = str(payload.get("customer_email") or "").strip()[:120]
     station = str(payload.get("station") or draft["station"] or "Counter 1").strip()[:60]
     notes = str(payload.get("notes") or "").strip()[:500]

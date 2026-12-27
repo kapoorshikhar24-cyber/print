@@ -23,7 +23,10 @@
           </span>
           <span>{{ settings.shop_name }}</span>
         </a>
-        <span class="user-station">{{ station }}</span>
+        <div style="display:flex;align-items:center;gap:0.45rem;">
+          <span id="sessionTimerPill" style="display:none;font-size:0.72rem;font-weight:700;color:#4f46e5;background:#eef2ff;border:1px solid #c7d2fe;padding:0.22rem 0.55rem;border-radius:999px;font-variant-numeric:tabular-nums;" title="Time left in your 15-minute print session">--:--</span>
+          <span class="user-station">{{ station }}</span>
+        </div>
       </div>
 
       {% if step %}
@@ -56,5 +59,47 @@
   </div>
 
   {% block scripts %}{% endblock %}
+  <script>
+    (function () {
+      const STORAGE_KEY = 'printflow_user_wizard';
+      const stepNum = {{ (step or 0) | int }};
+      const stationName = {{ station | tojson }};
+      const pill = document.getElementById('sessionTimerPill');
+
+      function fmt(sec) {
+        const s = Math.max(0, Math.floor(sec));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+      }
+
+      let state = {};
+      try { state = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}'); } catch (_e) {}
+
+      if (stepNum >= 2 && state.session_expires_at) {
+        let timer = null;
+        const tick = () => {
+          const left = Math.floor((new Date(state.session_expires_at).getTime() - Date.now()) / 1000);
+          if (left <= 0) {
+            if (timer) clearInterval(timer);
+            sessionStorage.removeItem(STORAGE_KEY);
+            window.location.replace(`/print?station=${encodeURIComponent(stationName)}&expired=1`);
+            return;
+          }
+          if (pill) {
+            pill.style.display = 'inline-block';
+            pill.textContent = `${fmt(left)} left`;
+            if (left < 120) {
+              pill.style.color = '#b91c1c';
+              pill.style.background = '#fef2f2';
+              pill.style.borderColor = '#fecaca';
+            }
+          }
+        };
+        tick();
+        timer = setInterval(tick, 1000);
+      }
+    })();
+  </script>
 </body>
 </html>

@@ -67,6 +67,15 @@ foreach ($sub in @("uploads", "printed_output", "temp", "logs", "backups")) {
     New-Item -ItemType Directory -Path "$outDir\$sub" -Force | Out-Null
 }
 
+# Create a double-click launcher that stays open if an error occurs
+@"
+@echo off
+cd /d "%~dp0"
+title PrintFlow Express
+PrintFlowExpress.exe
+pause
+"@ | Set-Content -Path "$outDir\Start_PrintFlow.bat" -Encoding ASCII
+
 Write-Host "`nBuild complete!" -ForegroundColor Green
 Write-Host "Copy the entire folder '$outDir' to any Windows 10/11 PC (no Python needed)." -ForegroundColor Cyan
 Write-Host "Run: $outDir\PrintFlowExpress.exe" -ForegroundColor Cyan

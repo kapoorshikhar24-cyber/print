@@ -1,0 +1,28 @@
+PRINTFLOW EXPRESS — WINDOWS 10 / 11 (NO PYTHON REQUIRED)
+=========================================================
+
+This package runs completely standalone — you do NOT need to install Python.
+
+HOW TO RUN ON THE WINDOWS 10 LAPTOP:
+1. Extract (Unzip) "PrintFlowExpress_Windows10.zip" to a folder
+   (for example: Desktop\PrintFlowExpress or C:\PrintFlowExpress).
+   Right-click the zip file -> "Extract All..." -> Extract.
+
+2. Open the extracted folder and double-click:
+   Start_PrintFlow.bat
+   (If Windows SmartScreen warns "Windows protected your PC",
+    click "More info" -> "Run anyway".)
+
+3. If Windows Firewall asks for permission, check "Private networks"
+   and click "Allow access".
+
+4. Open the Admin Console in your browser:
+   http://127.0.0.1:5000/admin
+   - First visit asks you to create your Admin Username & Password/PIN.
+   - Go to "Printer & Security" -> select your physical printer -> Save.
+
+5. Customers on the same Wi-Fi scan the QR code from Admin -> "QR & Poster"
+   (or open the printed Network URL, e.g. http://192.168.x.x:5000/print).
+
+NOTE: Keep the black console window open while PrintFlow is running.
+Close it anytime to stop the server.
