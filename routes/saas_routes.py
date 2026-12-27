@@ -18,7 +18,7 @@ from services.qr_branding_service import VALID_PATTERNS
 saas_bp = Blueprint("saas", __name__)
 
 HEARTBEAT_TIMEOUT_SECONDS = 120
-BRANDING_UPLOAD_DIR = (config.BASE_DIR / "uploads" / "branding").resolve()
+BRANDING_UPLOAD_DIR = (config.UPLOAD_DIR / "branding").resolve()
 ALLOWED_LOGO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 
 ALL_ADMIN_PANELS: tuple[str, ...] = (
@@ -104,6 +104,17 @@ def init_saas_tables(db_path: Path) -> None:
             require_heartbeat INTEGER NOT NULL DEFAULT 0,
             last_heartbeat TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS deleted_admins_archive (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            deleted_by TEXT NOT NULL DEFAULT 'super_admin',
+            deleted_at TEXT NOT NULL
         )
         """
     )
@@ -208,7 +219,11 @@ def is_schedule_open(
     """
     if not enabled:
         return True, ""
-    now_dt = now or datetime.now()
+    if now is None:
+        from services.security_service import get_shop_now
+        now_dt = get_shop_now(str(config.SHOP_TIMEZONE))
+    else:
+        now_dt = now
     days_set: set[int] = set()
     for part in (open_days or "").split(","):
         p = part.strip()
@@ -635,16 +650,108 @@ def api_saas_admin_toggle(username: str):
         return err
     pf = _pf()
     db = pf.get_db()
-    clean = _slugify(username)
-    row = db.execute("SELECT * FROM saas_users WHERE username = ? AND role = 'admin'", (clean,)).fetchone()
+    clean = _clean_username(username)
+    row = db.execute("SELECT * FROM saas_users WHERE lower(username) = lower(?) AND role = 'admin'", (clean,)).fetchone()
     if row is None:
         return jsonify({"error": "Admin not found."}), 404
     payload = request.get_json(silent=True) or {}
     new_active = 1 if payload.get("is_active", not bool(row["is_active"])) else 0
-    db.execute("UPDATE saas_users SET is_active = ? WHERE username = ?", (new_active, clean))
-    pf.log_print_event(db, "SYSTEM", "admin_status", f"Admin '{clean}' {'activated' if new_active else 'deactivated'}")
+    db.execute("UPDATE saas_users SET is_active = ? WHERE id = ?", (new_active, row["id"]))
+    pf.log_print_event(db, "SYSTEM", "admin_status", f"Admin '{row['username']}' {'activated' if new_active else 'deactivated'}")
     db.commit()
-    return jsonify({"ok": True, "username": clean, "is_active": bool(new_active)})
+    return jsonify({"ok": True, "username": row["username"], "is_active": bool(new_active)})
+
+
+@saas_bp.route("/api/agent/download/config")
+def api_agent_download_config():
+    """Return a pre-filled agent_config.json bound to the current server URL and logged-in admin."""
+    err = _require_saas_admin()
+    if err:
+        return err
+    import io
+    from flask import send_file
+    cfg = {
+        "server": request.host_url.rstrip("/"),
+        "admin_id": str(session.get("admin_user") or ""),
+        "printer": "",
+        "name": f"{session.get('admin_user') or 'counter'}-pc",
+        "key": str(_pf().get_settings().get("agent_key") or ""),
+        "interval": 5.0,
+        "check_interval": 60.0,
+        "self_delete": True,
+    }
+    buf = io.BytesIO(json.dumps(cfg, indent=2).encode("utf-8"))
+    buf.seek(0)
+    return send_file(buf, mimetype="application/json", as_attachment=True, download_name="agent_config.json")
+
+
+@saas_bp.route("/api/agent/admin-status")
+def api_agent_admin_status():
+    """Verify whether an onboarded admin ID is still active.
+
+    Remote print agents poll this endpoint whenever internet is connected.
+    `should_uninstall` is True ONLY when the server definitively confirms the
+    admin is deactivated, rejected, or deleted — never on transient errors.
+    """
+    pf = _pf()
+    settings = pf.get_settings()
+    expected_key = str(settings.get("agent_key") or "").strip()
+    provided_key = (request.headers.get("X-Agent-Key") or request.args.get("key") or "").strip()
+    if expected_key and provided_key != expected_key:
+        return jsonify({"ok": False, "error": "Invalid agent key.", "should_uninstall": False}), 403
+
+    username = (request.args.get("username") or "").strip()
+    if not username:
+        return jsonify({"ok": False, "error": "username query parameter is required.", "should_uninstall": False}), 400
+
+    root_admin = str(settings.get("admin_username") or "admin").strip()
+    if username.lower() == root_admin.lower():
+        return jsonify({
+            "ok": True,
+            "username": root_admin,
+            "exists": True,
+            "is_active": True,
+            "approval_status": "approved",
+            "should_uninstall": False,
+            "reason": "Root Super Admin is active.",
+        })
+
+    db = pf.get_db()
+    row = db.execute(
+        "SELECT username, role, is_active, approval_status FROM saas_users WHERE lower(username) = lower(?)",
+        (username,),
+    ).fetchone()
+    if row is None:
+        return jsonify({
+            "ok": True,
+            "username": username,
+            "exists": False,
+            "is_active": False,
+            "approval_status": "deleted",
+            "should_uninstall": True,
+            "reason": "Admin account was deleted by Super Admin.",
+        })
+
+    approval = str(row["approval_status"] or "approved")
+    active = bool(row["is_active"])
+    if approval == "rejected":
+        should_uninstall, reason = True, "Admin account was rejected by Super Admin."
+    elif approval == "pending":
+        should_uninstall, reason = False, "Admin account is pending Super Admin approval."
+    elif not active:
+        should_uninstall, reason = True, "Admin account has been deactivated by Super Admin."
+    else:
+        should_uninstall, reason = False, "Admin account is active."
+
+    return jsonify({
+        "ok": True,
+        "username": row["username"],
+        "exists": True,
+        "is_active": active,
+        "approval_status": approval,
+        "should_uninstall": should_uninstall,
+        "reason": reason,
+    })
 
 
 @saas_bp.route("/api/saas/admins/<username>", methods=["DELETE"])
@@ -660,12 +767,47 @@ def api_saas_admin_delete(username: str):
     if row is None:
         return jsonify({"error": "Admin not found."}), 404
     exact_user = row["username"]
+    snapshot = {k: row[k] for k in row.keys()}
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        "INSERT INTO deleted_admins_archive (username, snapshot_json, deleted_by, deleted_at) VALUES (?, ?, ?, ?)",
+        (exact_user, json.dumps(snapshot), str(session.get("admin_user") or "super_admin"), now),
+    )
     db.execute("DELETE FROM saas_users WHERE id = ?", (row["id"],))
     db.execute("UPDATE saas_users SET is_active = 0 WHERE role = 'sub_user' AND lower(parent_admin) = lower(?)", (exact_user,))
     db.execute("UPDATE stations SET is_active = 0 WHERE lower(owner_admin) = lower(?)", (exact_user,))
-    pf.log_print_event(db, "SYSTEM", "admin_deleted", f"Super Admin deleted admin '{exact_user}' and paused its stations/sub-users")
+    pf.log_print_event(db, "SYSTEM", "admin_deleted", f"Super Admin archived & deleted admin '{exact_user}'")
     db.commit()
-    return jsonify({"ok": True, "deleted": exact_user})
+    return jsonify({"ok": True, "deleted": exact_user, "recoverable": True})
+
+
+@saas_bp.route("/api/saas/admins/<username>/restore", methods=["POST"])
+def api_saas_admin_restore(username: str):
+    """Restore an accidentally deleted admin from deleted_admins_archive."""
+    err = _require_super_admin()
+    if err:
+        return err
+    pf = _pf()
+    db = pf.get_db()
+    clean = _clean_username(username)
+    arch = db.execute(
+        "SELECT * FROM deleted_admins_archive WHERE lower(username) = lower(?) ORDER BY id DESC LIMIT 1",
+        (clean,),
+    ).fetchone()
+    if arch is None:
+        return jsonify({"error": "No archived backup found for this admin."}), 404
+    snap = json.loads(arch["snapshot_json"])
+    if db.execute("SELECT 1 FROM saas_users WHERE lower(username) = lower(?)", (snap["username"],)).fetchone():
+        return jsonify({"error": f"Admin '{snap['username']}' already exists."}), 409
+    cols = [k for k in snap.keys() if k != "id"]
+    placeholders = ",".join("?" for _ in cols)
+    db.execute(
+        f"INSERT INTO saas_users ({','.join(cols)}) VALUES ({placeholders})",
+        [snap[k] for k in cols],
+    )
+    pf.log_print_event(db, "SYSTEM", "admin_restored", f"Super Admin restored deleted admin '{snap['username']}'")
+    db.commit()
+    return jsonify({"ok": True, "restored": snap["username"]})
 
 
 @saas_bp.route("/api/saas/logs")
@@ -725,22 +867,22 @@ def api_saas_admin_approve(username: str):
         return err
     pf = _pf()
     db = pf.get_db()
-    clean = _slugify(username)
-    row = db.execute("SELECT * FROM saas_users WHERE username = ? AND role = 'admin'", (clean,)).fetchone()
+    clean = _clean_username(username)
+    row = db.execute("SELECT * FROM saas_users WHERE lower(username) = lower(?) AND role = 'admin'", (clean,)).fetchone()
     if row is None:
         return jsonify({"error": "Admin not found."}), 404
     payload = request.get_json(silent=True) or {}
     action = str(payload.get("action") or "approve").strip().lower()
     if action == "reject":
-        db.execute("UPDATE saas_users SET approval_status = 'rejected', is_active = 0 WHERE username = ?", (clean,))
-        pf.log_print_event(db, "SYSTEM", "admin_rejected", f"Super Admin rejected signup '{clean}'")
+        db.execute("UPDATE saas_users SET approval_status = 'rejected', is_active = 0 WHERE id = ?", (row["id"],))
+        pf.log_print_event(db, "SYSTEM", "admin_rejected", f"Super Admin rejected signup '{row['username']}'")
         status, active = "rejected", False
     else:
-        db.execute("UPDATE saas_users SET approval_status = 'approved', is_active = 1 WHERE username = ?", (clean,))
-        pf.log_print_event(db, "SYSTEM", "admin_approved", f"Super Admin approved signup '{clean}'")
+        db.execute("UPDATE saas_users SET approval_status = 'approved', is_active = 1 WHERE id = ?", (row["id"],))
+        pf.log_print_event(db, "SYSTEM", "admin_approved", f"Super Admin approved signup '{row['username']}'")
         status, active = "approved", True
     db.commit()
-    return jsonify({"ok": True, "username": clean, "approval_status": status, "is_active": active})
+    return jsonify({"ok": True, "username": row["username"], "approval_status": status, "is_active": active})
 
 
 @saas_bp.route("/api/saas/admins/<username>/permissions", methods=["POST"])
@@ -751,8 +893,8 @@ def api_saas_admin_permissions(username: str):
         return err
     pf = _pf()
     db = pf.get_db()
-    clean = _slugify(username)
-    row = db.execute("SELECT * FROM saas_users WHERE username = ? AND role = 'admin'", (clean,)).fetchone()
+    clean = _clean_username(username)
+    row = db.execute("SELECT * FROM saas_users WHERE lower(username) = lower(?) AND role = 'admin'", (clean,)).fetchone()
     if row is None:
         return jsonify({"error": "Admin not found."}), 404
     payload = request.get_json(silent=True) or {}
@@ -761,15 +903,15 @@ def api_saas_admin_permissions(username: str):
         return jsonify({"error": "allowed_panels must be a list."}), 400
     filtered = [p for p in raw_panels if p in ALL_ADMIN_PANELS]
     db.execute(
-        "UPDATE saas_users SET allowed_panels = ? WHERE username = ?",
-        (json.dumps(filtered), clean),
+        "UPDATE saas_users SET allowed_panels = ? WHERE id = ?",
+        (json.dumps(filtered), row["id"]),
     )
     pf.log_print_event(
         db, "SYSTEM", "admin_permissions",
-        f"Updated panels for '{clean}': {', '.join(filtered) or 'none'}",
+        f"Updated panels for '{row['username']}': {', '.join(filtered) or 'none'}",
     )
     db.commit()
-    return jsonify({"ok": True, "username": clean, "allowed_panels": filtered})
+    return jsonify({"ok": True, "username": row["username"], "allowed_panels": filtered})
 
 
 # ---------------------------------------------------------------------------

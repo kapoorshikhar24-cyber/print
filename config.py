@@ -8,6 +8,8 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
 else:
@@ -19,20 +21,45 @@ try:
 except ImportError:
     pass
 
-UPLOAD_DIR = Path(os.environ.get("PRINTFLOW_UPLOAD_DIR", BASE_DIR / "uploads"))
-PRINTED_DIR = Path(os.environ.get("PRINTFLOW_PRINTED_DIR", BASE_DIR / "printed_output"))
-TEMP_DIR = Path(os.environ.get("PRINTFLOW_TEMP_DIR", BASE_DIR / "temp"))
-LOG_DIR = Path(os.environ.get("PRINTFLOW_LOG_DIR", BASE_DIR / "logs"))
-BACKUP_DIR = Path(os.environ.get("PRINTFLOW_BACKUP_DIR", BASE_DIR / "backups"))
-DB_PATH = Path(os.environ.get("PRINTFLOW_DB_PATH", BASE_DIR / "printflow.db"))
+# Vercel serverless filesystem (/var/task) is read-only; only /tmp is writable.
+DATA_DIR = Path(os.environ.get("PRINTFLOW_DATA_DIR", "/tmp/printflow_data" if IS_VERCEL else BASE_DIR))
 
-for _folder in (UPLOAD_DIR, PRINTED_DIR, TEMP_DIR, LOG_DIR, BACKUP_DIR):
-    _folder.mkdir(parents=True, exist_ok=True)
+UPLOAD_DIR = Path(os.environ.get("PRINTFLOW_UPLOAD_DIR", DATA_DIR / "uploads"))
+PRINTED_DIR = Path(os.environ.get("PRINTFLOW_PRINTED_DIR", DATA_DIR / "printed_output"))
+TEMP_DIR = Path(os.environ.get("PRINTFLOW_TEMP_DIR", DATA_DIR / "temp"))
+LOG_DIR = Path(os.environ.get("PRINTFLOW_LOG_DIR", DATA_DIR / "logs"))
+BACKUP_DIR = Path(os.environ.get("PRINTFLOW_BACKUP_DIR", DATA_DIR / "backups"))
+DB_PATH = Path(os.environ.get("PRINTFLOW_DB_PATH", DATA_DIR / "printflow.db"))
+
+for _folder in (DATA_DIR, UPLOAD_DIR, PRINTED_DIR, TEMP_DIR, LOG_DIR, BACKUP_DIR):
+    try:
+        _folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
 
 HOST = os.environ.get("PRINTFLOW_HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "5000"))
 DEBUG = os.environ.get("PRINTFLOW_DEBUG", "1").lower() in ("1", "true", "yes")
-SECRET_KEY = os.environ.get("PRINTFLOW_SECRET", "") or secrets.token_hex(32)
+def _resolve_secret_key() -> str:
+    env_key = os.environ.get("PRINTFLOW_SECRET", "").strip()
+    if env_key:
+        return env_key
+    # Persist a local secret file so desktop restarts don't log out admins.
+    secret_file = DATA_DIR / ".secret_key"
+    try:
+        if secret_file.is_file():
+            existing = secret_file.read_text(encoding="utf-8").strip()
+            if len(existing) >= 32:
+                return existing
+        generated = secrets.token_hex(32)
+        secret_file.write_text(generated, encoding="utf-8")
+        return generated
+    except OSError:
+        return secrets.token_hex(32)
+
+
+SECRET_KEY = _resolve_secret_key()
+SHOP_TIMEZONE = os.environ.get("PRINTFLOW_TIMEZONE", "Asia/Kolkata")
 MAX_CONTENT_LENGTH_MB = int(os.environ.get("PRINTFLOW_MAX_UPLOAD_MB", "50"))
 MAX_CONTENT_LENGTH = MAX_CONTENT_LENGTH_MB * 1024 * 1024
 

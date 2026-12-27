@@ -423,6 +423,23 @@
           <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
             <div class="card-head">
               <div>
+                <h2 class="card-title">Master Device Detector &amp; Portable Print Agent</h2>
+                <p class="card-sub">Automatically detects this PC's Windows version &amp; architecture and recommends the best USB print agent package.</p>
+              </div>
+              <span class="badge badge-printing" id="masterOsBadge">Detecting…</span>
+            </div>
+            <div id="masterRecBox" style="padding:0.9rem 1rem;border-radius:12px;background:var(--surface-subtle);border:1px solid var(--border);margin-bottom:0.9rem;font-size:0.9rem;">
+              Checking your device architecture…
+            </div>
+            <div class="btn-row" style="flex-wrap:wrap;gap:0.55rem;">
+              <a class="btn btn-primary btn-sm" id="dlConfigBtn" href="/api/agent/download/config">Download Pre-Configured agent_config.json</a>
+              <span class="hint" id="masterAgentLive" style="align-self:center;">Master agent: checking…</span>
+            </div>
+          </div>
+
+          <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
+            <div class="card-head">
+              <div>
                 <h2 class="card-title">UPI Payment &amp; "Hold Until Paid" Gate</h2>
                 <p class="card-sub">Show a dynamic UPI QR code on the customer ticket with the exact order total.</p>
               </div>
@@ -465,6 +482,60 @@
               <div class="btn-row">
                 <button type="button" class="btn btn-primary" id="saveShopStatusBtn">Save Status</button>
               </div>
+            </div>
+          </div>
+
+          <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Anti-Spam, Privacy &amp; Fast-Track Protection</h2>
+                <p class="card-sub">Protect your shop against fake QR orders, large jobs blocking the queue, and sensitive PDF retention.</p>
+              </div>
+              <span class="badge badge-ready">Active Guards</span>
+            </div>
+            <div class="form-grid" style="grid-template-columns: repeat(2, 1fr); margin-bottom: 0.9rem;">
+              <div class="field"><label for="resMaxOrders">Max Orders / Device / 10 min</label><input type="number" id="resMaxOrders" min="1" max="500" value="{{ settings.max_orders_per_ip_per_10min or 15 }}"></div>
+              <div class="field"><label for="resMaxPages">Max Pages / Order</label><input type="number" id="resMaxPages" min="1" max="2000" value="{{ settings.max_pages_per_order or 100 }}"></div>
+              <div class="field"><label for="resMaxQueue">Max Active Queue Size</label><input type="number" id="resMaxQueue" min="1" max="1000" value="{{ settings.max_queue_capacity or 50 }}"></div>
+              <div class="field"><label for="resFtThresh">Fast-Track Page Threshold</label><input type="number" id="resFtThresh" min="1" max="50" value="{{ settings.fast_track_threshold_pages or 5 }}"></div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;margin-bottom:0.9rem;">
+              <div class="toggle-card">
+                <div><div style="font-weight:700;font-size:0.88rem;">Fast-Track Small Jobs</div><div class="hint">Prevent head-of-line blocking</div></div>
+                <label class="switch"><input type="checkbox" id="resFtEnabled" {{ 'checked' if settings.fast_track_enabled == '1' else '' }}><span class="slider"></span></label>
+              </div>
+              <div class="toggle-card">
+                <div><div style="font-weight:700;font-size:0.88rem;">Auto-Delete PDF After Print</div><div class="hint">Shred sensitive customer files</div></div>
+                <label class="switch"><input type="checkbox" id="resAutoDel" {{ 'checked' if settings.auto_delete_after_print == '1' else '' }}><span class="slider"></span></label>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary btn-sm" id="saveResilienceBtn">Save Protection Settings</button>
+              <a class="btn btn-secondary btn-sm" href="/api/admin/reconciliation" target="_blank">Payment Reconciliation JSON</a>
+              <a class="btn btn-secondary btn-sm" href="/api/agent/version" target="_blank">Check Agent Version</a>
+            </div>
+          </div>
+
+          <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Geofencing (Distance Lock)</h2>
+                <p class="card-sub">Allow print submissions only from customers physically near your shop (blocks remote orders sent from home).</p>
+              </div>
+              <label class="switch" aria-label="Enable geofencing">
+                <input type="checkbox" id="geoEnabled" {{ 'checked' if settings.geofence_enabled == '1' else '' }}>
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr; margin-bottom: 0.9rem;">
+              <div class="field"><label for="geoLat">Shop Latitude</label><input type="text" id="geoLat" value="{{ settings.geofence_lat or '' }}" placeholder="e.g. 28.6139"></div>
+              <div class="field"><label for="geoLng">Shop Longitude</label><input type="text" id="geoLng" value="{{ settings.geofence_lng or '' }}" placeholder="e.g. 77.2090"></div>
+              <div class="field"><label for="geoRadius">Max Distance (meters)</label><input type="number" id="geoRadius" min="5" max="50000" value="{{ settings.geofence_radius_m or 50 }}"></div>
+            </div>
+            <div class="btn-row" style="align-items:center;">
+              <button type="button" class="btn btn-primary btn-sm" id="saveGeoBtn">Save Geofence</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="useMyLocBtn">Use My Current Location</button>
+              <span class="hint">Tip: Indoor phone GPS is typically ±15–50 m accurate.</span>
             </div>
           </div>
 

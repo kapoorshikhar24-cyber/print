@@ -1187,6 +1187,94 @@
     else toast(d.error || 'Could not save schedule', 'error');
   });
 
+  // Master Device Detector & Recommended Portable EXE
+  function detectMasterDevice() {
+    const badge = document.getElementById('masterOsBadge');
+    const box = document.getElementById('masterRecBox');
+    if (!badge || !box) return;
+
+    const ua = navigator.userAgent || '';
+    const isWin = /Windows/i.test(ua);
+    const isWin7 = /Windows NT 6\.[01]/i.test(ua);
+    const is64 = /WOW64|Win64|x86_64|x64/i.test(ua);
+
+    const render = (label, title, desc, pkg) => {
+      badge.textContent = label;
+      box.innerHTML = `<strong>Recommended: ${escapeHtml(title)}</strong><div class="hint" style="margin-top:0.25rem;">${escapeHtml(desc)}</div><div class="hint" style="margin-top:0.35rem;">Package: <code>${escapeHtml(pkg)}</code></div>`;
+    };
+
+    if (!isWin) {
+      render('Non-Windows', 'Python Print Agent (macOS / Linux)', 'Run print_agent.py with CUPS (lp) on your printer PC and drop agent_config.json beside it.', 'print_agent.py + agent_config.json');
+      return;
+    }
+    if (isWin7) {
+      render('Windows 7 / Vista', 'Legacy 32-bit Package + SumatraPDF 3.3.3', 'Python 3.12+ does not run on Windows 7/Vista. Use Python 3.8.x + SumatraPDF 3.3.3 (32-bit) or manage orders in the browser.', 'print_agent.py (Python 3.8) + SumatraPDF-3.3.3-32.exe');
+      return;
+    }
+    if (is64) {
+      render('Windows 10/11 · 64-bit', 'PrintFlowAgent.exe (64-bit Standalone)', 'No Python needed on this PC. Place the downloaded agent_config.json in the same folder and run Start_Agent.bat.', 'Share_Agent/PrintFlowAgent.exe');
+    } else {
+      render('Windows 10 · 32-bit', 'PrintFlowExpress 32-bit Portable ZIP', '64-bit EXEs cannot run on 32-bit Windows. Use the 32-bit portable package bundled with SumatraPDF 32-bit.', 'Share_Windows10_32bit/PrintFlowExpress_Win10_32bit.zip');
+    }
+
+    // Refine with high-entropy UA-CH architecture when supported by Chromium/Edge
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+      navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness']).then((info) => {
+        if (info && info.bitness === '32') {
+          render('Windows 10 · 32-bit', 'PrintFlowExpress 32-bit Portable ZIP', '64-bit EXEs cannot run on 32-bit Windows. Use the 32-bit portable package bundled with SumatraPDF 32-bit.', 'Share_Windows10_32bit/PrintFlowExpress_Win10_32bit.zip');
+        }
+      }).catch(() => {});
+    }
+  }
+
+  document.getElementById('saveResilienceBtn')?.addEventListener('click', async () => {
+    const res = await fetch('/api/resilience/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        max_orders_per_ip_per_10min: document.getElementById('resMaxOrders')?.value || 15,
+        max_pages_per_order: document.getElementById('resMaxPages')?.value || 100,
+        max_queue_capacity: document.getElementById('resMaxQueue')?.value || 50,
+        fast_track_threshold_pages: document.getElementById('resFtThresh')?.value || 5,
+        fast_track_enabled: document.getElementById('resFtEnabled')?.checked || false,
+        auto_delete_after_print: document.getElementById('resAutoDel')?.checked || false,
+      }),
+    });
+    if (res.ok) toast('Protection, privacy & fast-track settings saved');
+    else toast('Could not save protection settings', 'error');
+  });
+
+  document.getElementById('useMyLocBtn')?.addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      toast('Geolocation is not supported in this browser', 'error');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (document.getElementById('geoLat')) document.getElementById('geoLat').value = pos.coords.latitude.toFixed(6);
+        if (document.getElementById('geoLng')) document.getElementById('geoLng').value = pos.coords.longitude.toFixed(6);
+        toast(`Shop location captured (±${Math.round(pos.coords.accuracy)} m)`);
+      },
+      () => toast('Could not read location — allow browser location permission', 'error'),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
+
+  document.getElementById('saveGeoBtn')?.addEventListener('click', async () => {
+    const res = await fetch('/api/geofence/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        geofence_enabled: document.getElementById('geoEnabled')?.checked || false,
+        geofence_lat: document.getElementById('geoLat')?.value || '',
+        geofence_lng: document.getElementById('geoLng')?.value || '',
+        geofence_radius_m: document.getElementById('geoRadius')?.value || 50,
+      }),
+    });
+    const d = await res.json();
+    if (res.ok) toast(`Geofence saved (${d.geofence_enabled ? 'ON · ' + d.geofence_radius_m + ' m' : 'OFF'})`);
+    else toast(d.error || 'Could not save geofence', 'error');
+  });
+
+  detectMasterDevice();
   updateQr();
   updatePriceSimulator();
   loadPrinters();

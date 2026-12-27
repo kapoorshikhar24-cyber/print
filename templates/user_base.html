@@ -31,6 +31,7 @@
           <span>{{ branding.shop_name if branding and branding.shop_name else settings.shop_name }}</span>
         </a>
         <div style="display:flex;align-items:center;gap:0.45rem;">
+          <button type="button" id="userLangBtn" aria-label="Toggle language" title="Switch English / Hindi" style="border:1px solid var(--border);background:var(--surface-soft);color:var(--text);border-radius:999px;padding:0.22rem 0.5rem;font-size:0.74rem;font-weight:700;cursor:pointer;">हि</button>
           <button type="button" id="userThemeBtn" aria-label="Toggle dark mode" title="Toggle Dark / Light Mode" style="border:1px solid var(--border);background:var(--surface-soft);color:var(--text);border-radius:999px;padding:0.22rem 0.5rem;font-size:0.76rem;cursor:pointer;">☾</button>
           <span id="sessionTimerPill" style="display:none;font-size:0.72rem;font-weight:700;color:#4f46e5;background:#eef2ff;border:1px solid #c7d2fe;padding:0.22rem 0.55rem;border-radius:999px;font-variant-numeric:tabular-nums;" title="Time left in your 15-minute print session">--:--</span>
           <span class="user-station">{{ station }}</span>
@@ -67,6 +68,7 @@
   </div>
 
   {% block scripts %}{% endblock %}
+  <script src="{{ url_for('static', filename='js/i18n.js') }}"></script>
   <script>
     (function () {
       // Dark / Light mode toggle

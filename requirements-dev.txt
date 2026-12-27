@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest>=8.0
+# Optional Windows silent printing & spooler health (desktop PCs only):
+# PySide6>=6.7
+# pywin32>=306

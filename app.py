@@ -55,16 +55,21 @@ except ImportError:  # pragma: no cover
     win32api = None
     win32print = None
 
+import config
+
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
 else:
     BASE_DIR = Path(__file__).resolve().parent
-UPLOAD_DIR = BASE_DIR / "uploads"
-PRINTED_DIR = BASE_DIR / "printed_output"
-DB_PATH = BASE_DIR / "printflow.db"
+UPLOAD_DIR = config.UPLOAD_DIR
+PRINTED_DIR = config.PRINTED_DIR
+DB_PATH = config.DB_PATH
 
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-PRINTED_DIR.mkdir(parents=True, exist_ok=True)
+for _d in (UPLOAD_DIR, PRINTED_DIR):
+    try:
+        _d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
 
 ALLOWED_EXTENSIONS = {"pdf"}
 ALLOWED_EXTENSIONS = {"pdf", "jpg", "jpeg", "png", "webp"}
@@ -1422,6 +1427,9 @@ def _auto_dispatch_job(
 
 def ensure_queue_worker() -> None:
     global _worker_started
+    if config.IS_VERCEL:
+        # Serverless cloud mode: remote print_agent.py stations pull jobs over HTTPS.
+        return
     if not _worker_started:
         _worker_started = True
         t = threading.Thread(target=_run_print_queue_worker, name="printflow-queue", daemon=True)
@@ -2146,10 +2154,15 @@ def api_agent_next():
             return jsonify({"job": None, "reason": "empty"})
 
         token = next_job["token"]
-        db.execute(
-            "UPDATE print_jobs SET status = 'printing', printed_to = ?, print_error = '', updated_at = ? WHERE token = ?",
-            (agent_name, now, token),
+        # Atomic conditional claim prevents duplicate printing if two agents poll simultaneously
+        cur = db.execute(
+            "UPDATE print_jobs SET status = 'printing', printed_to = ?, print_error = '', updated_at = ? "
+            "WHERE id = ? AND status = 'queued'",
+            (agent_name, now, next_job["id"]),
         )
+        if cur.rowcount != 1:
+            db.rollback()
+            return jsonify({"job": None, "reason": "claimed_by_other"})
         log_print_event(db, token, "printing", f"Claimed by Print Station '{agent_name}'", agent_name, "Remote Agent")
         db.commit()
         claimed = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token,)).fetchone()
@@ -3221,16 +3234,19 @@ def handle_file_too_large(_err):
 import config as _pf_config
 from routes.extended_routes import ext_bp, init_extended_tables
 from routes.payment_routes import payment_bp
+from routes.resilience_routes import init_resilience_tables, resilience_bp
 from routes.saas_routes import saas_bp, init_saas_tables
 
 _pf_config.configure_logging()
 app.register_blueprint(ext_bp)
 app.register_blueprint(payment_bp)
+app.register_blueprint(resilience_bp)
 app.register_blueprint(saas_bp)
 
 init_db()
 init_extended_tables(DB_PATH)
 init_saas_tables(DB_PATH)
+init_resilience_tables(DB_PATH)
 ensure_queue_worker()
 
 if __name__ == "__main__":

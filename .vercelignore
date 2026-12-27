@@ -1,0 +1,27 @@
+# Local data & secrets
+printflow.db
+printflow.db-*
+.env
+uploads/
+printed_output/
+temp/
+logs/
+backups/
+
+# Portable Windows packages & desktop build artifacts
+Share_Windows10/
+Share_Windows10_32bit/
+build/
+dist/
+tools/
+*.spec
+*.exe
+*.zip
+
+# Python / tests / editor
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+.vscode/
+.git/
