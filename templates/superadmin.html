@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Super Admin Console — {{ settings.shop_name }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">
+</head>
+<body>
+  <div class="admin-shell">
+    <aside class="sidebar">
+      <a class="sb-brand" href="{{ url_for('saas.superadmin_dashboard') }}">
+        <span class="sb-logo">SA</span>
+        <span>
+          <div class="sb-brand-name">Super Admin</div>
+          <div class="sb-brand-tag">SaaS Control Plane</div>
+        </span>
+      </a>
+      <nav class="sb-nav">
+        <a class="sb-link active" href="{{ url_for('saas.superadmin_dashboard') }}"><span>Admins &amp; Stations</span></a>
+        <a class="sb-link" href="{{ url_for('admin_dashboard') }}"><span>← Operator Queue</span></a>
+        <a class="sb-link" href="{{ url_for('index') }}" target="_blank"><span>Landing Page</span></a>
+      </nav>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div>
+          <h1>SaaS Super Admin Console</h1>
+          <p>Onboard admins, manage fixed permanent station QRs, assign sub-users, and control QR payments.</p>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="loadAll()">Refresh</button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- Global QR & Payment Controls -->
+        <div class="card" style="margin-bottom: 1.25rem;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Global Fixed QR &amp; Payment Settings</h2>
+              <p class="card-sub">QR Payment is <strong>OFF by default</strong>. Only Super Admin can turn it ON.</p>
+            </div>
+          </div>
+          <div class="form-grid" style="grid-template-columns: 1.5fr 1fr 1fr auto; align-items: end;">
+            <div class="field">
+              <label for="qrBaseUrl">Fixed QR Base URL (never changes)</label>
+              <input type="url" id="qrBaseUrl" value="{{ default_base_url }}" placeholder="https://print.yourshop.com">
+            </div>
+            <div class="field">
+              <label>QR Payment (Default OFF)</label>
+              <label class="switch"><input type="checkbox" id="qrPayEnabled" {{ 'checked' if settings.qr_payment_enabled == '1' else '' }}><span class="slider"></span></label>
+            </div>
+            <div class="field">
+              <label>Hold Until Paid</label>
+              <label class="switch"><input type="checkbox" id="holdUntilPaid" {{ 'checked' if settings.require_payment_before_print == '1' else '' }}><span class="slider"></span></label>
+            </div>
+            <button type="button" class="btn btn-primary" id="saveSaasSettingsBtn">Save Settings</button>
+          </div>
+        </div>
+
+        <div class="split-grid" style="margin-bottom: 1.25rem;">
+          <!-- Admin Onboarding -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Onboard Admin</h2>
+                <p class="card-sub">Create new shop admins and deactivate any admin ID anytime.</p>
+              </div>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr auto; align-items: end; margin-bottom: 1rem;">
+              <div class="field"><label>Username</label><input type="text" id="newAdminUser" placeholder="shop-north"></div>
+              <div class="field"><label>Display Name</label><input type="text" id="newAdminName" placeholder="North Branch"></div>
+              <div class="field"><label>Password</label><input type="password" id="newAdminPass" placeholder="Min 4 chars"></div>
+              <button type="button" class="btn btn-primary" id="addAdminBtn">Add</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Admin</th><th>Status</th><th>Action</th></tr></thead>
+                <tbody id="adminsBody"><tr><td colspan="3" class="hint" style="padding:1rem;text-align:center;">Loading…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Sub-Users -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Sub-Users (Operators)</h2>
+                <p class="card-sub">Admins can create sub-users and assign them to sub-stations.</p>
+              </div>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr auto; align-items: end; margin-bottom: 1rem;">
+              <div class="field"><label>Username</label><input type="text" id="newSubUser" placeholder="op-desk1"></div>
+              <div class="field"><label>Password</label><input type="password" id="newSubPass" placeholder="Min 4 chars"></div>
+              <div class="field"><label>Assign Station</label><select id="newSubStation"><option value="">Unassigned</option></select></div>
+              <button type="button" class="btn btn-primary" id="addSubUserBtn">Add</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Sub-User</th><th>Parent Admin</th><th>Station</th></tr></thead>
+                <tbody id="subUsersBody"><tr><td colspan="3" class="hint" style="padding:1rem;text-align:center;">Loading…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Fixed Sub-Stations & Permanent QR -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Fixed Station QR Codes &amp; Sub-Servers</h2>
+              <p class="card-sub">Each station has one permanent <code>/s/&lt;slug&gt;</code> QR URL. Enable <em>Require Heartbeat</em> so scanning shows <strong>Counter Inactive</strong> whenever that station's server stops.</p>
+            </div>
+          </div>
+          <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr 1fr auto; align-items: end; margin-bottom: 1.1rem;">
+            <div class="field"><label>Station Name</label><input type="text" id="stName" placeholder="Counter 1"></div>
+            <div class="field"><label>Fixed Slug</label><input type="text" id="stSlug" placeholder="counter-1"></div>
+            <div class="field"><label>Owner Admin</label><input type="text" id="stOwner" value="admin"></div>
+            <div class="field"><label>Require Heartbeat</label><label class="switch"><input type="checkbox" id="stReqHb" checked><span class="slider"></span></label></div>
+            <button type="button" class="btn btn-primary" id="addStationBtn">Create Station</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>QR</th>
+                  <th>Station &amp; Permanent Link</th>
+                  <th>Admin / Sub-User</th>
+                  <th>Server Health</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="stationsBody"><tr><td colspan="5" class="hint" style="padding:1.2rem;text-align:center;">Loading…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const toastEl = document.getElementById('toast');
+    function toast(msg, kind = 'success') {
+      toastEl.textContent = msg;
+      toastEl.className = `toast show ${kind}`;
+      setTimeout(() => { toastEl.className = 'toast'; }, 2800);
+    }
+    const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+    async function loadAll() {
+      const [adRes, suRes, stRes] = await Promise.all([
+        fetch('/api/saas/admins'),
+        fetch('/api/saas/subusers'),
+        fetch('/api/saas/stations'),
+      ]);
+      const ad = await adRes.json();
+      const su = await suRes.json();
+      const st = await stRes.json();
+
+      document.getElementById('adminsBody').innerHTML = (ad.admins || []).length
+        ? ad.admins.map((a) => `
+          <tr>
+            <td><strong>${esc(a.display_name || a.username)}</strong><div class="hint">@${esc(a.username)}</div></td>
+            <td><span class="badge ${a.is_active ? 'badge-ready' : 'badge-cancelled'}">${a.is_active ? 'Active' : 'Deactivated'}</span></td>
+            <td><button class="btn btn-secondary btn-sm" onclick="toggleAdmin('${esc(a.username)}', ${!a.is_active})">${a.is_active ? 'Deactivate' : 'Activate'}</button></td>
+          </tr>`).join('')
+        : '<tr><td colspan="3" class="hint" style="padding:1rem;text-align:center;">No onboarded admins yet.</td></tr>';
+
+      const stationSelect = document.getElementById('newSubStation');
+      stationSelect.innerHTML = '<option value="">Unassigned</option>' +
+        (st.stations || []).map((x) => `<option value="${esc(x.slug)}">${esc(x.name)} (${esc(x.slug)})</option>`).join('');
+
+      document.getElementById('subUsersBody').innerHTML = (su.sub_users || []).length
+        ? su.sub_users.map((u) => `
+          <tr>
+            <td><strong>@${esc(u.username)}</strong></td>
+            <td class="hint">${esc(u.parent_admin)}</td>
+            <td class="hint">${esc(u.assigned_station || '—')}</td>
+          </tr>`).join('')
+        : '<tr><td colspan="3" class="hint" style="padding:1rem;text-align:center;">No sub-users yet.</td></tr>';
+
+      document.getElementById('stationsBody').innerHTML = (st.stations || []).length
+        ? st.stations.map((s) => `
+          <tr>
+            <td><img src="/api/qr?url=${encodeURIComponent(s.fixed_qr_url)}&size=4" alt="QR" style="width:54px;height:54px;border-radius:6px;border:1px solid #e2e8f0;background:#fff;"></td>
+            <td>
+              <strong>${esc(s.name)}</strong>
+              <div class="hint" style="font-family:monospace;overflow-wrap:anywhere;">${esc(s.fixed_qr_url)}</div>
+            </td>
+            <td class="hint">Admin: <strong>${esc(s.owner_admin)}</strong><br>Sub-user: ${esc(s.assigned_sub_user || '—')}</td>
+            <td>
+              <span class="badge ${s.alive ? 'badge-ready' : 'badge-cancelled'}">${s.alive ? 'Active' : 'Inactive'}</span>
+              <div class="hint">${s.require_heartbeat ? 'Heartbeat ON' : 'Always ON'}</div>
+            </td>
+            <td>
+              <div class="job-actions">
+                <button class="btn btn-secondary btn-sm" onclick="toggleStation('${esc(s.slug)}', ${!s.is_active})">${s.is_active ? 'Disable' : 'Enable'}</button>
+                <a class="btn btn-secondary btn-sm" href="/api/qr?url=${encodeURIComponent(s.fixed_qr_url)}&size=14&download=1">PNG</a>
+              </div>
+            </td>
+          </tr>`).join('')
+        : '<tr><td colspan="5" class="hint" style="padding:1.2rem;text-align:center;">No fixed stations created yet.</td></tr>';
+    }
+
+    async function toggleAdmin(username, active) {
+      await fetch(`/api/saas/admins/${encodeURIComponent(username)}/toggle`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_active: active }),
+      });
+      toast(`Admin ${username} ${active ? 'activated' : 'deactivated'}`);
+      loadAll();
+    }
+
+    async function toggleStation(slug, active) {
+      await fetch(`/api/saas/stations/${encodeURIComponent(slug)}/update`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_active: active }),
+      });
+      toast(`Station ${slug} ${active ? 'enabled' : 'disabled'}`);
+      loadAll();
+    }
+
+    document.getElementById('saveSaasSettingsBtn').addEventListener('click', async () => {
+      const r = await fetch('/api/saas/settings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          qr_base_url: document.getElementById('qrBaseUrl').value.trim(),
+          qr_payment_enabled: document.getElementById('qrPayEnabled').checked,
+          require_payment_before_print: document.getElementById('holdUntilPaid').checked,
+        }),
+      });
+      if (r.ok) { toast('Global SaaS settings saved'); loadAll(); }
+      else toast('Could not save settings', 'error');
+    });
+
+    document.getElementById('addAdminBtn').addEventListener('click', async () => {
+      const r = await fetch('/api/saas/admins', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('newAdminUser').value,
+          display_name: document.getElementById('newAdminName').value,
+          password: document.getElementById('newAdminPass').value,
+        }),
+      });
+      const d = await r.json();
+      if (r.ok) { toast(`Onboarded @${d.username}`); loadAll(); }
+      else toast(d.error || 'Error adding admin', 'error');
+    });
+
+    document.getElementById('addSubUserBtn').addEventListener('click', async () => {
+      const r = await fetch('/api/saas/subusers', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('newSubUser').value,
+          password: document.getElementById('newSubPass').value,
+          assigned_station: document.getElementById('newSubStation').value,
+        }),
+      });
+      const d = await r.json();
+      if (r.ok) { toast(`Created sub-user @${d.username}`); loadAll(); }
+      else toast(d.error || 'Error adding sub-user', 'error');
+    });
+
+    document.getElementById('addStationBtn').addEventListener('click', async () => {
+      const r = await fetch('/api/saas/stations', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: document.getElementById('stName').value,
+          slug: document.getElementById('stSlug').value,
+          owner_admin: document.getElementById('stOwner').value,
+          require_heartbeat: document.getElementById('stReqHb').checked,
+        }),
+      });
+      const d = await r.json();
+      if (r.ok) { toast(`Created fixed station ${d.station.slug}`); loadAll(); }
+      else toast(d.error || 'Error creating station', 'error');
+    });
+
+    loadAll();
+  </script>
+</body>
+</html>

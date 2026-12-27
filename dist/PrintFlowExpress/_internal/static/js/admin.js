@@ -313,7 +313,17 @@
         ? 'SumatraPDF (Silent)'
         : data.qt_pdf_available
           ? 'QtPdf Direct Print (Silent)'
-          : 'Windows ShellExecute';
+          : 'No Silent Engine';
+      const engBanner = document.getElementById('engineWarningBanner');
+      const engText = document.getElementById('engineWarningText');
+      if (engBanner && engText) {
+        if (data.print_engine_ready === false && data.print_engine_warning) {
+          engText.textContent = data.print_engine_warning;
+          engBanner.style.display = 'block';
+        } else {
+          engBanner.style.display = 'none';
+        }
+      }
     } catch (_e) {
       printerEngineBadge.textContent = 'Unavailable';
     }
@@ -460,7 +470,10 @@
             <div>${job.color_mode === 'color' ? 'Color' : 'B&W'} · ${job.copies}× · ${escapeHtml(job.paper_size)}</div>
             <div class="hint">${sidesShort(job.sides)} · ${escapeHtml(job.orientation)}${job.finishing !== 'none' ? ' · ' + escapeHtml(job.finishing) : ''}</div>
           </td>
-          <td class="tabular" style="font-weight:700;">${currency}${Number(job.estimated_cost).toFixed(2)}</td>
+          <td class="tabular" style="font-weight:700;">
+            ${currency}${Number(job.estimated_cost).toFixed(2)}
+            <div class="hint" style="margin-top:0.15rem;color:${job.payment_status === 'paid' ? 'var(--success)' : 'var(--warning)'};font-weight:700;text-transform:uppercase;">${escapeHtml(job.payment_status || 'unpaid')}</div>
+          </td>
           <td>
             <span class="badge badge-${escapeHtml(job.status)}">${escapeHtml(job.status)}</span>
             ${job.status === 'queued' && job.queue_position ? `<div class="hint" style="color:var(--warning);font-weight:700;margin-top:0.2rem;">#${job.queue_position} · ~${escapeHtml(job.eta_label)}</div>` : ''}
@@ -478,6 +491,7 @@
           <td>
             <div class="job-actions">
               <button type="button" class="btn btn-primary btn-sm print-now-btn" data-token="${escapeHtml(job.token)}">Print</button>
+              ${job.payment_status !== 'paid' && job.status !== 'cancelled' ? `<button type="button" class="btn btn-secondary btn-sm mark-paid-btn" data-token="${escapeHtml(job.token)}" style="border-color:#86efac;color:#166534;background:#f0fdf4;">Mark Paid</button>` : ''}
               ${job.print_error ? `<button type="button" class="btn btn-secondary btn-sm retry-job-btn" data-token="${escapeHtml(job.token)}">Retry</button>` : ''}
               ${job.status === 'queued' ? `<button type="button" class="btn btn-secondary btn-sm priority-job-btn" data-token="${escapeHtml(job.token)}" title="Bump to front of queue">↑ First</button>` : ''}
               ${['ready', 'completed', 'cancelled'].includes(job.status) ? `<button type="button" class="btn btn-secondary btn-sm reprint-job-btn" data-token="${escapeHtml(job.token)}" title="Clone &amp; reprint this job">Reprint</button>` : ''}
@@ -596,6 +610,19 @@
           }
         });
       });
+
+      queueBody.querySelectorAll('.mark-paid-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const tok = btn.dataset.token;
+          const r = await fetch(`/api/jobs/${encodeURIComponent(tok)}/mark-paid`, { method: 'POST' });
+          if (r.ok) {
+            toast(`${tok} marked PAID — print automation notified`);
+            loadQueue();
+          } else {
+            toast('Could not mark paid', 'error');
+          }
+        });
+      });
     } catch (_e) {}
   }
 
@@ -623,6 +650,24 @@
       adminPreviewFrame.contentWindow.print();
     }
   });
+
+  // UPI Payment & Hold-until-Paid Settings
+  const saveUpiBtn = document.getElementById('saveUpiBtn');
+  if (saveUpiBtn) {
+    saveUpiBtn.addEventListener('click', async () => {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          upi_id: (document.getElementById('upiIdInput')?.value || '').trim(),
+          upi_name: (document.getElementById('upiNameInput')?.value || '').trim(),
+          require_payment_before_print: document.getElementById('requirePayToggle')?.checked ? '1' : '0',
+        }),
+      });
+      if (res.ok) toast('UPI payment settings saved');
+      else toast('Could not save UPI settings', 'error');
+    });
+  }
 
   // Shop Open / Closed Toggle
   const saveShopStatusBtn = document.getElementById('saveShopStatusBtn');

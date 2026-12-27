@@ -1,0 +1,27 @@
+{% extends "user_base.html" %}
+{% set station = station_name %}
+{% set step = 0 %}
+{% block title %}Counter Inactive — {{ settings.shop_name }}{% endblock %}
+
+{% block content %}
+<div class="ticket-center" style="padding: 2.3rem 1rem;">
+  <div style="width: 66px; height: 66px; margin: 0 auto 1rem; border-radius: 50%; background: #fef2f2; border: 2px solid #fecaca; color: #b91c1c; display: flex; align-items: center; justify-content: center;">
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"></circle>
+      <line x1="15" y1="9" x2="9" y2="15"></line>
+      <line x1="9" y1="9" x2="15" y2="15"></line>
+    </svg>
+  </div>
+  <h1 class="step-title" style="margin-bottom: 0.45rem;">Counter Inactive</h1>
+  <p class="step-sub" style="max-width: 340px; margin: 0 auto 1.25rem; font-size: 0.96rem; line-height: 1.55;">
+    {{ reason or 'This counter is inactive because the print server is not running on this station.' }}
+  </p>
+  <span class="status-pill status-cancelled">{{ station_name }}</span>
+</div>
+{% endblock %}
+
+{% block bottom_bar %}
+<div class="bottom-bar">
+  <button type="button" class="btn-u btn-u-primary" style="width: 100%;" onclick="window.location.reload()">Check Again</button>
+</div>
+{% endblock %}

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Receipt {{ job.token }} — {{ settings.shop_name }}</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 1.5rem;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+    .receipt {
+      max-width: 420px;
+      margin: 0 auto;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 1.6rem 1.5rem;
+      box-shadow: 0 12px 30px -18px rgba(15, 23, 42, 0.2);
+    }
+    .r-head {
+      text-align: center;
+      border-bottom: 1px dashed #cbd5e1;
+      padding-bottom: 1rem;
+      margin-bottom: 1rem;
+    }
+    .r-head h1 { margin: 0 0 0.2rem; font-size: 1.25rem; }
+    .r-head p { margin: 0; font-size: 0.82rem; color: #64748b; }
+    .r-token {
+      margin-top: 0.65rem;
+      display: inline-block;
+      padding: 0.3rem 0.9rem;
+      border-radius: 999px;
+      background: #eef2ff;
+      color: #4f46e5;
+      font-family: ui-monospace, Menlo, monospace;
+      font-size: 1.15rem;
+      font-weight: 800;
+    }
+    .r-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.36rem 0;
+      font-size: 0.9rem;
+    }
+    .r-row span:first-child { color: #64748b; }
+    .r-row span:last-child { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+    .r-total {
+      margin-top: 0.75rem;
+      padding-top: 0.75rem;
+      border-top: 2px solid #0f172a;
+      display: flex;
+      justify-content: space-between;
+      font-size: 1.2rem;
+      font-weight: 800;
+    }
+    .r-badge {
+      display: inline-block;
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .r-paid { background: #dcfce7; color: #166534; }
+    .r-unpaid { background: #fef3c7; color: #92400e; }
+    .r-actions {
+      max-width: 420px;
+      margin: 1rem auto 0;
+      display: flex;
+      gap: 0.6rem;
+    }
+    .btn {
+      flex: 1;
+      padding: 0.72rem 1rem;
+      border-radius: 10px;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: #0f172a;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+      text-decoration: none;
+    }
+    .btn-primary {
+      background: #4f46e5;
+      color: #fff;
+      border-color: #4f46e5;
+    }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .receipt { box-shadow: none; border: 0; max-width: 100%; }
+      .no-print { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="receipt">
+    <div class="r-head">
+      <h1>{{ settings.shop_name }}</h1>
+      <p>{{ settings.tagline }}</p>
+      <div class="r-token">{{ job.token }}</div>
+    </div>
+
+    <div class="r-row"><span>Customer</span><span>{{ job.customer_name }}</span></div>
+    {% if job.customer_phone %}
+    <div class="r-row"><span>Mobile</span><span>{{ job.customer_phone }}</span></div>
+    {% endif %}
+    <div class="r-row"><span>Counter</span><span>{{ job.station }}</span></div>
+    <div class="r-row"><span>Document</span><span>{{ job.original_filename }}</span></div>
+    <div class="r-row"><span>Pages</span><span>{{ job.selected_pages }} of {{ job.total_pages }} ({{ job.page_range }})</span></div>
+    <div class="r-row"><span>Options</span><span>{{ 'Color' if job.color_mode == 'color' else 'B&W' }} · {{ 'Double' if job.sides != 'single' else 'Single' }} · {{ job.copies }}× · {{ job.paper_size }}</span></div>
+    {% if job.finishing != 'none' %}
+    <div class="r-row"><span>Finishing</span><span>{{ job.finishing | capitalize }}</span></div>
+    {% endif %}
+    <div class="r-row"><span>Status</span><span style="text-transform:capitalize;">{{ job.status }}</span></div>
+    <div class="r-row">
+      <span>Payment</span>
+      <span><span class="r-badge {{ 'r-paid' if job.payment_status == 'paid' else 'r-unpaid' }}">{{ job.payment_status }}</span></span>
+    </div>
+    <div class="r-row"><span>Date</span><span>{{ job.created_at[:19].replace('T', ' ') }} UTC</span></div>
+
+    <div class="r-total">
+      <span>Total</span>
+      <span>{{ settings.currency }}{{ "%.2f"|format(job.estimated_cost) }}</span>
+    </div>
+
+    <p style="text-align:center;font-size:0.78rem;color:#64748b;margin:1rem 0 0;">Thank you for printing with {{ settings.shop_name }}!</p>
+  </div>
+
+  <div class="r-actions no-print">
+    <a class="btn" href="{{ job.status_url }}">← Back to Ticket</a>
+    <button type="button" class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+  </div>
+</body>
+</html>

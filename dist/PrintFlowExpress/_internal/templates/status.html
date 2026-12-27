@@ -47,6 +47,17 @@
   <span class="total-amt">{{ settings.currency }}{{ "%.2f"|format(job.estimated_cost) }}</span>
 </div>
 
+{% if settings.upi_id and job.payment_status != 'paid' and job.status != 'cancelled' %}
+<div id="upiPayBox" style="margin-top:0.9rem;padding:1rem;border-radius:14px;background:#f0fdfa;border:1.5px solid #99f6e4;text-align:center;">
+  <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#0f766e;">Pay via UPI</div>
+  <img src="{{ url_for('api_job_upi_qr', token=job.token) }}" alt="UPI Payment QR" style="width:168px;height:168px;margin:0.65rem auto;display:block;border-radius:10px;background:#fff;padding:6px;border:1px solid #cbd5e1;">
+  <div style="font-size:0.86rem;font-weight:700;color:#0f172a;">{{ settings.upi_id }}</div>
+  {% if settings.require_payment_before_print == '1' %}
+  <div style="font-size:0.8rem;color:#0f766e;margin-top:0.25rem;">Printing starts automatically once the counter confirms your payment.</div>
+  {% endif %}
+</div>
+{% endif %}
+
 <p style="text-align: center; font-size: 0.78rem; color: var(--soft); margin-top: 0.9rem;">
   Queue &amp; countdown update automatically.
 </p>
@@ -54,9 +65,9 @@
 
 {% block bottom_bar %}
 <div class="bottom-bar" id="statusBottomBar">
-  <a class="btn-u btn-u-back" href="{{ job.preview_url }}" target="_blank">View PDF</a>
+  <a class="btn-u btn-u-back" href="{{ url_for('receipt_page', token=job.token) }}" target="_blank">Receipt</a>
   <button type="button" class="btn-u" id="cancelJobBtn" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;display:{{ 'inline-flex' if job.status == 'queued' else 'none' }};">Cancel Request</button>
-  <a class="btn-u btn-u-primary" href="{{ url_for('print_portal', station=job.station) }}">Print Another</a>
+  <a class="btn-u btn-u-primary" href="{{ url_for('print_step_upload', station=job.station) }}">Print Another</a>
 </div>
 {% endblock %}
 
@@ -111,6 +122,10 @@
 
     pill.className = `status-pill status-${j.status}`;
     pill.textContent = j.status;
+    const upiBox = document.getElementById('upiPayBox');
+    if (upiBox && (j.payment_status === 'paid' || j.status === 'cancelled')) {
+      upiBox.style.display = 'none';
+    }
     if (cancelJobBtn) {
       cancelJobBtn.style.display = j.status === 'queued' ? 'inline-flex' : 'none';
     }

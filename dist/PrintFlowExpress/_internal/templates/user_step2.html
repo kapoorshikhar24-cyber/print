@@ -30,6 +30,39 @@
   </div>
   <button type="button" class="file-change-btn" id="changeBtn">Change</button>
 </div>
+
+<!-- Multi-file list + merge into one single print job -->
+<div id="mergePanel" hidden style="margin-top:0.75rem;padding:0.8rem 0.9rem;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.45rem;">
+    <strong style="font-size:0.84rem;color:#0f172a;">Added files (<span id="mergeCount">0</span>)</strong>
+    <button type="button" class="file-change-btn" id="addMoreFileBtn">+ Add File</button>
+  </div>
+  <div id="mergeList" style="display:flex;flex-direction:column;gap:0.35rem;font-size:0.82rem;color:#475569;"></div>
+  <button type="button" class="btn-u btn-u-primary" id="mergeBtn" hidden style="width:100%;margin-top:0.65rem;min-height:42px;font-size:0.88rem;">Merge into 1 PDF</button>
+</div>
+
+<!-- Inline Touch/Mouse Image Cropper (zero external libraries) -->
+<div id="cropCard" hidden style="margin-top:0.85rem;border:1.5px solid #c7d2fe;border-radius:14px;background:#f8fafc;padding:0.9rem;">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.5rem;">
+    <strong style="font-size:0.92rem;color:#0f172a;">Select area to print</strong>
+    <span id="cropDims" style="font-size:0.75rem;color:#64748b;font-weight:600;">Drag corners</span>
+  </div>
+  <div style="font-size:0.78rem;color:#475569;margin-bottom:0.6rem;">Drag the 4 corners to frame only the document you want scanned &amp; printed.</div>
+  <div style="position:relative;width:100%;background:#0f172a;border-radius:10px;overflow:hidden;touch-action:none;text-align:center;">
+    <canvas id="cropCanvas" style="display:block;width:100%;height:auto;max-height:380px;margin:0 auto;touch-action:none;cursor:crosshair;"></canvas>
+  </div>
+  <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.65rem;">
+    <button type="button" class="btn-u btn-u-back crop-filter-btn active" data-filter="none" style="min-height:36px;font-size:0.78rem;padding:0 0.65rem;border-color:#4f46e5;color:#4f46e5;">Original</button>
+    <button type="button" class="btn-u btn-u-back crop-filter-btn" data-filter="bw" style="min-height:36px;font-size:0.78rem;padding:0 0.65rem;">Clean B&amp;W Doc</button>
+    <button type="button" class="btn-u btn-u-back crop-filter-btn" data-filter="contrast" style="min-height:36px;font-size:0.78rem;padding:0 0.65rem;">High Contrast</button>
+  </div>
+  <div style="display:flex;gap:0.45rem;flex-wrap:wrap;margin-top:0.55rem;">
+    <button type="button" class="btn-u btn-u-back" id="cropRotateBtn" style="min-height:40px;font-size:0.82rem;padding:0 0.75rem;">↻ Rotate</button>
+    <button type="button" class="btn-u btn-u-back" id="cropResetBtn" style="min-height:40px;font-size:0.82rem;padding:0 0.75rem;">Full Image</button>
+    <button type="button" class="btn-u btn-u-back" id="cropCancelBtn" style="min-height:40px;font-size:0.82rem;padding:0 0.75rem;">Cancel</button>
+  </div>
+  <button type="button" class="btn-u btn-u-primary" id="cropConfirmBtn" style="width:100%;margin-top:0.65rem;min-height:46px;font-size:0.95rem;">Crop &amp; Upload Selected Area →</button>
+</div>
 {% endblock %}
 
 {% block bottom_bar %}
@@ -80,7 +113,67 @@
     fileName.textContent = info.original_filename;
     fileMeta.textContent = `${info.total_pages} page${info.total_pages === 1 ? '' : 's'} · ${formatBytes(info.file_size)}`;
     nextBtn.disabled = false;
+    renderMergePanel();
   }
+
+  let uploadedDrafts = [];
+  const mergePanel = document.getElementById('mergePanel');
+  const mergeCount = document.getElementById('mergeCount');
+  const mergeList = document.getElementById('mergeList');
+  const mergeBtn = document.getElementById('mergeBtn');
+
+  function renderMergePanel() {
+    if (!mergePanel) return;
+    if (uploadedDrafts.length === 0) {
+      mergePanel.hidden = true;
+      return;
+    }
+    mergePanel.hidden = false;
+    mergeCount.textContent = String(uploadedDrafts.length);
+    mergeList.innerHTML = uploadedDrafts
+      .map((d, i) => `<div style="display:flex;justify-content:space-between;gap:0.5rem;padding:0.25rem 0;border-bottom:1px solid #e2e8f0;"><span style="overflow-wrap:anywhere;">${i + 1}. ${d.original_filename}</span><span style="white-space:nowrap;color:#64748b;">${d.total_pages}p</span></div>`)
+      .join('');
+    mergeBtn.hidden = uploadedDrafts.length < 2;
+  }
+
+  document.getElementById('addMoreFileBtn').addEventListener('click', () => {
+    pdfFile.value = '';
+    pdfFile.click();
+  });
+
+  mergeBtn.addEventListener('click', async () => {
+    if (uploadedDrafts.length < 2) return;
+    mergeBtn.disabled = true;
+    mergeBtn.textContent = 'Merging PDFs…';
+    try {
+      const res = await fetch('/api/draft/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ draft_ids: uploadedDrafts.map((d) => d.draft_id) }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showErr(data.error || 'Could not merge files.');
+        mergeBtn.disabled = false;
+        mergeBtn.textContent = 'Merge into 1 PDF';
+        return;
+      }
+      uploadedDrafts = [data];
+      saveState({
+        draft_id: data.draft_id,
+        original_filename: data.original_filename,
+        file_size: data.file_size,
+        total_pages: data.total_pages,
+        preview_url: data.preview_url,
+      });
+      showFile(data);
+    } catch (_e) {
+      showErr('Merge failed. Please try again.');
+    } finally {
+      mergeBtn.disabled = false;
+      mergeBtn.textContent = 'Merge into 1 PDF';
+    }
+  });
 
   function showErr(msg) {
     alertBox.textContent = msg;
@@ -102,7 +195,7 @@
       .catch(() => {});
   }
 
-  async function uploadFile(file) {
+  async function uploadFile(file, skipCrop = false) {
     alertBox.classList.remove('show');
     if (!file) return;
     const allowed = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
@@ -112,10 +205,17 @@
       return;
     }
 
+    // For images, open the interactive cropper first so user can pick the exact area to print
+    if (!skipCrop && !lowName.endsWith('.pdf')) {
+      openImageCropper(file);
+      return;
+    }
+
+    cropCard.hidden = true;
     uploadZone.hidden = true;
     fileCard.hidden = false;
     fileName.textContent = file.name;
-    fileMeta.textContent = lowName.endsWith('.pdf') ? 'Uploading & reading pages…' : 'Converting image to PDF…';
+    fileMeta.textContent = lowName.endsWith('.pdf') ? 'Uploading & reading pages…' : 'Converting cropped image to PDF…';
     nextBtn.disabled = true;
 
     const fd = new FormData();
@@ -131,6 +231,7 @@
         showErr(data.error || 'Could not upload PDF.');
         return;
       }
+      uploadedDrafts.push(data);
       saveState({
         draft_id: data.draft_id,
         original_filename: data.original_filename,
@@ -145,6 +246,259 @@
       showErr('Upload failed. Please check your connection and try again.');
     }
   }
+
+  // Interactive Canvas Image Cropper (touch + mouse)
+  const cropCard = document.getElementById('cropCard');
+  const cropCanvas = document.getElementById('cropCanvas');
+  const cropDims = document.getElementById('cropDims');
+  const cropCtx = cropCanvas.getContext('2d');
+  let cropFile = null;
+  let cropImg = null;
+  let cropRotation = 0; // 0, 90, 180, 270
+  let cropFilter = 'none'; // 'none', 'bw', 'contrast'
+  let cropRect = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 }; // normalized 0..1
+  let dragMode = null; // 'nw','ne','sw','se','move'
+  let dragStart = null;
+  let startRect = null;
+
+  function applyScannerFilter(canvasEl) {
+    if (cropFilter === 'none') return;
+    const ctx = canvasEl.getContext('2d');
+    const imgData = ctx.getImageData(0, 0, canvasEl.width, canvasEl.height);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (cropFilter === 'bw') {
+        // Clean document scan: grayscale + boost bright paper / darken ink
+        let g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        g = (g - 128) * 1.65 + 148;
+        g = g > 205 ? 255 : Math.max(0, Math.min(255, g));
+        d[i] = d[i + 1] = d[i + 2] = g;
+      } else if (cropFilter === 'contrast') {
+        for (let c = 0; c < 3; c++) {
+          let v = (d[i + c] - 128) * 1.45 + 135;
+          d[i + c] = Math.max(0, Math.min(255, v));
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  document.querySelectorAll('.crop-filter-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      cropFilter = btn.dataset.filter || 'none';
+      document.querySelectorAll('.crop-filter-btn').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('active', active);
+        b.style.borderColor = active ? '#4f46e5' : '';
+        b.style.color = active ? '#4f46e5' : '';
+      });
+      renderCrop();
+    });
+  });
+
+  function getRotatedCanvas() {
+    const off = document.createElement('canvas');
+    const swapped = cropRotation % 180 !== 0;
+    off.width = swapped ? cropImg.naturalHeight : cropImg.naturalWidth;
+    off.height = swapped ? cropImg.naturalWidth : cropImg.naturalHeight;
+    const octx = off.getContext('2d');
+    octx.fillStyle = '#ffffff';
+    octx.fillRect(0, 0, off.width, off.height);
+    octx.translate(off.width / 2, off.height / 2);
+    octx.rotate((cropRotation * Math.PI) / 180);
+    octx.drawImage(cropImg, -cropImg.naturalWidth / 2, -cropImg.naturalHeight / 2);
+    return off;
+  }
+
+  function renderCrop() {
+    if (!cropImg) return;
+    const rotated = getRotatedCanvas();
+    const maxW = 720;
+    const scale = Math.min(1, maxW / rotated.width);
+    cropCanvas.width = Math.max(1, Math.round(rotated.width * scale));
+    cropCanvas.height = Math.max(1, Math.round(rotated.height * scale));
+    const cw = cropCanvas.width;
+    const ch = cropCanvas.height;
+
+    cropCtx.drawImage(rotated, 0, 0, cw, ch);
+    applyScannerFilter(cropCanvas);
+
+    const rx = cropRect.x * cw;
+    const ry = cropRect.y * ch;
+    const rw = cropRect.w * cw;
+    const rh = cropRect.h * ch;
+
+    // Dim outside area
+    cropCtx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+    cropCtx.fillRect(0, 0, cw, ry);
+    cropCtx.fillRect(0, ry + rh, cw, ch - (ry + rh));
+    cropCtx.fillRect(0, ry, rx, rh);
+    cropCtx.fillRect(rx + rw, ry, cw - (rx + rw), rh);
+
+    // Selection border + subtle rule-of-thirds grid
+    cropCtx.strokeStyle = '#ffffff';
+    cropCtx.lineWidth = 2.5;
+    cropCtx.strokeRect(rx, ry, rw, rh);
+
+    cropCtx.strokeStyle = 'rgba(255,255,255,0.35)';
+    cropCtx.lineWidth = 1;
+    for (let i = 1; i <= 2; i++) {
+      cropCtx.beginPath();
+      cropCtx.moveTo(rx + (rw * i) / 3, ry);
+      cropCtx.lineTo(rx + (rw * i) / 3, ry + rh);
+      cropCtx.moveTo(rx, ry + (rh * i) / 3);
+      cropCtx.lineTo(rx + rw, ry + (rh * i) / 3);
+      cropCtx.stroke();
+    }
+
+    // 4 Corner handles
+    const hs = Math.max(12, Math.round(cw * 0.032));
+    const corners = [
+      [rx, ry], [rx + rw, ry], [rx, ry + rh], [rx + rw, ry + rh],
+    ];
+    cropCtx.fillStyle = '#4f46e5';
+    cropCtx.strokeStyle = '#ffffff';
+    cropCtx.lineWidth = 2.5;
+    for (const [cx, cy] of corners) {
+      cropCtx.beginPath();
+      cropCtx.arc(cx, cy, hs / 1.5, 0, Math.PI * 2);
+      cropCtx.fill();
+      cropCtx.stroke();
+    }
+
+    const outW = Math.round(cropRect.w * rotated.width);
+    const outH = Math.round(cropRect.h * rotated.height);
+    cropDims.textContent = `${outW} × ${outH} px`;
+  }
+
+  function openImageCropper(file) {
+    cropFile = file;
+    cropRotation = 0;
+    cropRect = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        cropImg = img;
+        uploadZone.hidden = true;
+        fileCard.hidden = true;
+        nextBtn.disabled = true;
+        cropCard.hidden = false;
+        renderCrop();
+      };
+      img.onerror = () => showErr('Could not load image preview.');
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function canvasPoint(e) {
+    const r = cropCanvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) / r.width,
+      y: (e.clientY - r.top) / r.height,
+    };
+  }
+
+  cropCanvas.addEventListener('pointerdown', (e) => {
+    if (!cropImg) return;
+    const p = canvasPoint(e);
+    const tol = 0.065;
+    const { x, y, w, h } = cropRect;
+    const near = (ax, ay) => Math.hypot(p.x - ax, p.y - ay) < tol;
+    if (near(x, y)) dragMode = 'nw';
+    else if (near(x + w, y)) dragMode = 'ne';
+    else if (near(x, y + h)) dragMode = 'sw';
+    else if (near(x + w, y + h)) dragMode = 'se';
+    else if (p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h) dragMode = 'move';
+    else dragMode = null;
+
+    if (dragMode) {
+      e.preventDefault();
+      cropCanvas.setPointerCapture(e.pointerId);
+      dragStart = p;
+      startRect = { ...cropRect };
+    }
+  });
+
+  cropCanvas.addEventListener('pointermove', (e) => {
+    if (!dragMode || !dragStart) return;
+    e.preventDefault();
+    const p = canvasPoint(e);
+    const dx = p.x - dragStart.x;
+    const dy = p.y - dragStart.y;
+    const minSz = 0.08;
+    let { x, y, w, h } = startRect;
+
+    if (dragMode === 'move') {
+      x = Math.max(0, Math.min(1 - w, x + dx));
+      y = Math.max(0, Math.min(1 - h, y + dy));
+    } else if (dragMode === 'nw') {
+      const nx = Math.max(0, Math.min(x + w - minSz, x + dx));
+      const ny = Math.max(0, Math.min(y + h - minSz, y + dy));
+      w += x - nx; h += y - ny; x = nx; y = ny;
+    } else if (dragMode === 'ne') {
+      const ny = Math.max(0, Math.min(y + h - minSz, y + dy));
+      w = Math.max(minSz, Math.min(1 - x, w + dx));
+      h += y - ny; y = ny;
+    } else if (dragMode === 'sw') {
+      const nx = Math.max(0, Math.min(x + w - minSz, x + dx));
+      w += x - nx; x = nx;
+      h = Math.max(minSz, Math.min(1 - y, h + dy));
+    } else if (dragMode === 'se') {
+      w = Math.max(minSz, Math.min(1 - x, w + dx));
+      h = Math.max(minSz, Math.min(1 - y, h + dy));
+    }
+    cropRect = { x, y, w, h };
+    renderCrop();
+  });
+
+  const endDrag = () => { dragMode = null; dragStart = null; };
+  cropCanvas.addEventListener('pointerup', endDrag);
+  cropCanvas.addEventListener('pointercancel', endDrag);
+
+  document.getElementById('cropRotateBtn').addEventListener('click', () => {
+    cropRotation = (cropRotation + 90) % 360;
+    cropRect = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
+    renderCrop();
+  });
+  document.getElementById('cropResetBtn').addEventListener('click', () => {
+    cropRect = { x: 0, y: 0, w: 1, h: 1 };
+    renderCrop();
+  });
+  document.getElementById('cropCancelBtn').addEventListener('click', () => {
+    cropCard.hidden = true;
+    uploadZone.hidden = false;
+    cropImg = null;
+    pdfFile.value = '';
+  });
+  document.getElementById('cropConfirmBtn').addEventListener('click', () => {
+    if (!cropImg || !cropFile) return;
+    const rotated = getRotatedCanvas();
+    const sx = Math.round(cropRect.x * rotated.width);
+    const sy = Math.round(cropRect.y * rotated.height);
+    const sw = Math.max(1, Math.round(cropRect.w * rotated.width));
+    const sh = Math.max(1, Math.round(cropRect.h * rotated.height));
+
+    const out = document.createElement('canvas');
+    out.width = sw;
+    out.height = sh;
+    const outCtx = out.getContext('2d');
+    outCtx.fillStyle = '#ffffff';
+    outCtx.fillRect(0, 0, sw, sh);
+    outCtx.drawImage(rotated, sx, sy, sw, sh, 0, 0, sw, sh);
+    applyScannerFilter(out);
+
+    const stem = cropFile.name.replace(/\.[^.]+$/, '') || 'scan';
+    out.toBlob((blob) => {
+      if (!blob) {
+        showErr('Could not crop image.');
+        return;
+      }
+      const croppedFile = new File([blob], `${stem}.jpg`, { type: 'image/jpeg' });
+      uploadFile(croppedFile, true);
+    }, 'image/jpeg', 0.92);
+  });
 
   uploadZone.addEventListener('click', () => pdfFile.click());
   uploadZone.addEventListener('keydown', (e) => {

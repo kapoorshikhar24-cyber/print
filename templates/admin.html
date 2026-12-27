@@ -56,6 +56,10 @@
       </nav>
 
       <div class="sb-footer">
+        <a class="sb-link" href="{{ url_for('saas.superadmin_dashboard') }}">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Super Admin SaaS</span>
+        </a>
         <a class="sb-link" href="{{ url_for('print_portal') }}" target="_blank">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           <span>Open User Flow</span>
@@ -379,6 +383,32 @@
               <strong>Silent printing &amp; completion confirmation:</strong>
               For virtual PDF/XPS printers (such as <em>Microsoft Print to PDF</em>), PrintFlow automatically writes output files to <code>printed_output/</code> with <strong>no Save As dialog</strong>.
               For physical printers, it uses <strong>SumatraPDF</strong> (if installed) or built-in <strong>QtPdf Direct Print</strong>, and waits until the Windows print spooler confirms the current job is completed before starting the next job in the queue.
+            </div>
+          </div>
+
+          <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">UPI Payment &amp; "Hold Until Paid" Gate</h2>
+                <p class="card-sub">Show a dynamic UPI QR code on the customer ticket with the exact order total.</p>
+              </div>
+              <label class="switch" aria-label="Require payment before printing">
+                <input type="checkbox" id="requirePayToggle" {{ 'checked' if settings.require_payment_before_print == '1' else '' }}>
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr 1fr auto; align-items: end;">
+              <div class="field">
+                <label for="upiIdInput">UPI ID (leave blank to hide QR)</label>
+                <input type="text" id="upiIdInput" value="{{ settings.upi_id }}" placeholder="e.g. myshop@okaxis">
+              </div>
+              <div class="field">
+                <label for="upiNameInput">Payee Name</label>
+                <input type="text" id="upiNameInput" value="{{ settings.upi_name }}" placeholder="e.g. PrintFlow Express">
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="saveUpiBtn">Save UPI</button>
+              </div>
             </div>
           </div>
 

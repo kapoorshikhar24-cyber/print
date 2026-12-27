@@ -91,6 +91,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "selected_printer": "",
     "auto_print": "1",
     "open_output_after_print": "1",
+    "upi_id": "",
+    "upi_name": "",
+    "qr_payment_enabled": "0",
+    "qr_base_url": "",
+    "require_payment_before_print": "0",
     "print_mode": "server",
     "agent_key": "",
     "agent_name": "",
@@ -183,6 +188,7 @@ def init_db() -> None:
             print_error TEXT NOT NULL DEFAULT '',
             output_file TEXT NOT NULL DEFAULT '',
             priority INTEGER NOT NULL DEFAULT 0,
+            payment_status TEXT NOT NULL DEFAULT 'unpaid',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
@@ -197,6 +203,7 @@ def init_db() -> None:
         ("print_error", "TEXT NOT NULL DEFAULT ''"),
         ("output_file", "TEXT NOT NULL DEFAULT ''"),
         ("priority", "INTEGER NOT NULL DEFAULT 0"),
+        ("payment_status", "TEXT NOT NULL DEFAULT 'unpaid'"),
     ):
         if col_name not in existing_cols:
             conn.execute(f"ALTER TABLE print_jobs ADD COLUMN {col_name} {col_def}")
@@ -1191,6 +1198,7 @@ def serialize_job(row: sqlite3.Row, queue_meta: dict[str, Any] | None = None) ->
         "print_error": row["print_error"] if "print_error" in row.keys() else "",
         "output_file": row["output_file"] if "output_file" in row.keys() else "",
         "priority": int(row["priority"]) if "priority" in row.keys() else 0,
+        "payment_status": row["payment_status"] if "payment_status" in row.keys() else "unpaid",
         "output_url": (
             url_for("serve_job_output", token=row["token"])
             if ("output_file" in row.keys() and row["output_file"] and Path(row["output_file"]).exists())
@@ -1266,8 +1274,9 @@ def _run_print_queue_worker() -> None:
                     if active is not None:
                         break
 
+                    pay_clause = "AND payment_status = 'paid' " if str(s.get("require_payment_before_print", "0")) == "1" else ""
                     next_job = conn.execute(
-                        "SELECT * FROM print_jobs WHERE status = 'queued' AND print_error = '' "
+                        f"SELECT * FROM print_jobs WHERE status = 'queued' AND print_error = '' {pay_clause}"
                         "ORDER BY priority DESC, id ASC LIMIT 1"
                     ).fetchone()
                     if next_job is None:
@@ -1474,6 +1483,139 @@ def status_page(token: str) -> str:
         abort(404)
     qmeta = compute_queue_metadata(db, settings).get(row["token"])
     return render_template("status.html", settings=settings, job=serialize_job(row, qmeta))
+
+
+@app.route("/receipt/<token>")
+def receipt_page(token: str) -> str:
+    settings = get_settings()
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        abort(404)
+    return render_template("receipt.html", settings=settings, job=serialize_job(row))
+
+
+@app.route("/api/jobs/<token>/upi-qr")
+def api_job_upi_qr(token: str):
+    """Generate a dynamic UPI payment QR code for a job's exact amount."""
+    settings = get_settings()
+    if str(settings.get("qr_payment_enabled", "0")) != "1":
+        return jsonify({"error": "QR payment is disabled by Super Admin."}), 403
+    upi_id = str(settings.get("upi_id") or "").strip()
+    if not upi_id:
+        return jsonify({"error": "UPI ID is not configured in Admin settings."}), 404
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        abort(404)
+    from urllib.parse import quote
+    payee = str(settings.get("upi_name") or settings.get("shop_name") or "PrintFlow").strip()
+    amount = f"{float(row['estimated_cost'] or 0.0):.2f}"
+    upi_uri = (
+        f"upi://pay?pa={quote(upi_id, safe='@._-')}"
+        f"&pn={quote(payee)}"
+        f"&am={amount}"
+        f"&cu=INR"
+        f"&tn={quote('Print ' + row['token'])}"
+    )
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_H,
+        box_size=8,
+        border=2,
+    )
+    qr.add_data(upi_uri)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="#0f172a", back_color="#ffffff")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png")
+
+
+@app.route("/api/jobs/<token>/mark-paid", methods=["POST"])
+@require_admin
+def api_job_mark_paid(token: str):
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        return jsonify({"error": "Print job not found."}), 404
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        "UPDATE print_jobs SET payment_status = 'paid', updated_at = ? WHERE token = ?",
+        (now, token.upper()),
+    )
+    log_print_event(db, token.upper(), "paid", "Payment confirmed by operator")
+    db.commit()
+    _queue_wake.set()
+    updated = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    return jsonify({"job": serialize_job(updated)})
+
+
+@app.route("/api/draft/merge", methods=["POST"])
+def api_draft_merge():
+    """Merge multiple uploaded draft PDFs/images into a single ordered PDF draft."""
+    if PdfReader is None or PdfWriter is None:
+        return jsonify({"error": "pypdf is required to merge PDFs."}), 500
+    payload = request.get_json(silent=True) or {}
+    draft_ids = [str(d).strip() for d in (payload.get("draft_ids") or []) if str(d).strip()]
+    if len(draft_ids) < 2:
+        return jsonify({"error": "Select at least 2 files to merge."}), 400
+    if len(draft_ids) > 20:
+        return jsonify({"error": "Maximum 20 files can be merged at once."}), 400
+
+    db = get_db()
+    rows = []
+    for did in draft_ids:
+        r = db.execute("SELECT * FROM drafts WHERE id = ?", (did,)).fetchone()
+        if r is None:
+            return jsonify({"error": f"Uploaded file '{did}' expired or was not found."}), 404
+        rows.append(r)
+
+    writer = PdfWriter()
+    merged_pages = 0
+    for r in rows:
+        src = (UPLOAD_DIR / r["stored_filename"]).resolve()
+        if not src.exists() or src.parent != UPLOAD_DIR.resolve():
+            return jsonify({"error": f"Missing file '{r['original_filename']}'."}), 404
+        reader = PdfReader(str(src))
+        for page in reader.pages:
+            writer.add_page(page)
+            merged_pages += 1
+
+    merged_stored = f"{uuid.uuid4().hex}.pdf"
+    merged_path = UPLOAD_DIR / merged_stored
+    with merged_path.open("wb") as fh:
+        writer.write(fh)
+
+    merged_id = uuid.uuid4().hex[:16]
+    merged_name = f"merged_{len(rows)}_files.pdf"
+    file_size = merged_path.stat().st_size
+    now = datetime.now(timezone.utc).isoformat()
+    station = rows[0]["station"] or "Counter 1"
+
+    db.execute(
+        """
+        INSERT INTO drafts (id, station, original_filename, stored_filename, file_size, total_pages, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (merged_id, station, merged_name, merged_stored, file_size, merged_pages, now),
+    )
+    # Remove the old individual drafts and their files
+    for r in rows:
+        old_p = (UPLOAD_DIR / r["stored_filename"]).resolve()
+        if old_p.exists() and old_p.parent == UPLOAD_DIR.resolve():
+            old_p.unlink(missing_ok=True)
+        db.execute("DELETE FROM drafts WHERE id = ?", (r["id"],))
+    db.commit()
+
+    return jsonify({
+        "draft_id": merged_id,
+        "original_filename": merged_name,
+        "file_size": file_size,
+        "total_pages": merged_pages,
+        "preview_url": url_for("serve_draft_file", draft_id=merged_id),
+    }), 201
 
 
 @app.route("/admin/login", methods=["GET", "POST"])
@@ -1819,8 +1961,9 @@ def api_agent_next():
         if active is not None:
             return jsonify({"job": None, "reason": "busy", "busy_with": active["token"]})
 
+        pay_clause = "AND payment_status = 'paid' " if str(settings.get("require_payment_before_print", "0")) == "1" else ""
         next_job = db.execute(
-            "SELECT * FROM print_jobs WHERE status = 'queued' AND print_error = '' "
+            f"SELECT * FROM print_jobs WHERE status = 'queued' AND print_error = '' {pay_clause}"
             "ORDER BY priority DESC, id ASC LIMIT 1"
         ).fetchone()
         if next_job is None:
@@ -2763,12 +2906,15 @@ def handle_file_too_large(_err):
 
 import config as _pf_config
 from routes.extended_routes import ext_bp, init_extended_tables
+from routes.saas_routes import saas_bp, init_saas_tables
 
 _pf_config.configure_logging()
 app.register_blueprint(ext_bp)
+app.register_blueprint(saas_bp)
 
 init_db()
 init_extended_tables(DB_PATH)
+init_saas_tables(DB_PATH)
 ensure_queue_worker()
 
 if __name__ == "__main__":
