@@ -55,7 +55,10 @@ except ImportError:  # pragma: no cover
     win32api = None
     win32print = None
 
-BASE_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 PRINTED_DIR = BASE_DIR / "printed_output"
 DB_PATH = BASE_DIR / "printflow.db"
@@ -876,10 +879,13 @@ def dispatch_print_job(job_row: sqlite3.Row, printer_name: str = "") -> dict[str
     def _run_qt_pdf() -> dict[str, Any]:
         import json as _json
 
-        qt_script = str(BASE_DIR / "qt_print.py")
+        if getattr(sys, "frozen", False):
+            cmd_prefix = [sys.executable, "--qt-print"]
+        else:
+            qt_script = str(BASE_DIR / "qt_print.py")
+            cmd_prefix = [sys.executable, qt_script]
         cmd = [
-            sys.executable,
-            qt_script,
+            *cmd_prefix,
             "--file",
             str(print_path),
             "--printer",
@@ -2592,10 +2598,15 @@ init_extended_tables(DB_PATH)
 ensure_queue_worker()
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--qt-print":
+        # Standalone silent print helper mode (used when packaged as a single .exe bundle)
+        sys.argv.pop(1)
+        import qt_print
+        raise SystemExit(qt_print.main())
     port = int(os.environ.get("PORT", _pf_config.PORT))
     print(f"\n  PrintFlow Express running on:")
     print(f"  - Local:   http://127.0.0.1:{port}")
     print(f"  - Network: http://{get_lan_ip()}:{port}")
     print(f"  - QR Print Portal: http://{get_lan_ip()}:{port}/print")
     print(f"  - Operator Admin:  http://127.0.0.1:{port}/admin\n")
-    app.run(host=_pf_config.HOST, port=port, debug=_pf_config.DEBUG)
+    app.run(host=_pf_config.HOST, port=port, debug=(False if getattr(sys, "frozen", False) else _pf_config.DEBUG))

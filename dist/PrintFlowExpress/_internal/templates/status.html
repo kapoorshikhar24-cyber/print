@@ -1,0 +1,183 @@
+{% extends "user_base.html" %}
+{% set station = job.station %}
+{% set step = 0 %}
+{% block title %}Ticket {{ job.token }} — {{ settings.shop_name }}{% endblock %}
+
+{% block content %}
+<div class="ticket-center">
+  <div class="ticket-check" aria-hidden="true">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="20 6 9 17 4 12"></polyline>
+    </svg>
+  </div>
+  <h1 class="step-title" style="margin-bottom: 0.25rem;" id="headline">Request Submitted!</h1>
+  <p class="step-sub" style="margin-bottom: 0.5rem;">Show this token at <strong>{{ job.station }}</strong>.</p>
+  <div class="ticket-code">{{ job.token }}</div>
+  <div>
+    <span class="status-pill status-{{ job.status }}" id="statusPill">{{ job.status }}</span>
+  </div>
+
+  <!-- Live Queue Countdown Banner -->
+  <div id="queueTimerCard" style="display: none; margin-top: 1.05rem; padding: 1rem 1.1rem; border-radius: 14px; background: #fffbeb; border: 1px solid #fde68a; text-align: center;">
+    <div style="font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #b45309;" id="queuePosLabel">In Queue</div>
+    <div style="font-size: 1.95rem; font-weight: 800; color: #92400e; font-variant-numeric: tabular-nums; margin: 0.2rem 0;" id="queueCountdown">--:--</div>
+    <div style="font-size: 0.84rem; color: #a16207;" id="queueEtaText">Estimated wait time</div>
+  </div>
+
+  <div class="status-steps" id="statusSteps">
+    <div class="status-node" data-step="queued">Queued</div>
+    <div class="status-node" data-step="printing">Printing</div>
+    <div class="status-node" data-step="ready">Ready</div>
+    <div class="status-node" data-step="completed">Done</div>
+  </div>
+</div>
+
+<div class="summary-card">
+  <div class="sum-row"><span>Name</span><span>{{ job.customer_name }}</span></div>
+  {% if job.customer_phone %}
+  <div class="sum-row"><span>Phone</span><span>{{ job.customer_phone }}</span></div>
+  {% endif %}
+  <div class="sum-row"><span>File</span><span>{{ job.original_filename }}</span></div>
+  <div class="sum-row"><span>Print</span><span>{{ 'Color' if job.color_mode == 'color' else 'B&W' }} · {{ 'Single' if job.sides == 'single' else 'Double' }} · {{ job.copies }}×</span></div>
+  <div class="sum-row"><span>Pages</span><span>{{ job.selected_pages }} of {{ job.total_pages }} ({{ job.page_range }})</span></div>
+</div>
+
+<div class="total-banner">
+  <span>Estimated Total</span>
+  <span class="total-amt">{{ settings.currency }}{{ "%.2f"|format(job.estimated_cost) }}</span>
+</div>
+
+<p style="text-align: center; font-size: 0.78rem; color: var(--soft); margin-top: 0.9rem;">
+  Queue &amp; countdown update automatically.
+</p>
+{% endblock %}
+
+{% block bottom_bar %}
+<div class="bottom-bar" id="statusBottomBar">
+  <a class="btn-u btn-u-back" href="{{ job.preview_url }}" target="_blank">View PDF</a>
+  <button type="button" class="btn-u" id="cancelJobBtn" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;display:{{ 'inline-flex' if job.status == 'queued' else 'none' }};">Cancel Request</button>
+  <a class="btn-u btn-u-primary" href="{{ url_for('print_portal', station=job.station) }}">Print Another</a>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const token = {{ job.token | tojson }};
+  const pill = document.getElementById('statusPill');
+  const headline = document.getElementById('headline');
+  const timerCard = document.getElementById('queueTimerCard');
+  const posLabel = document.getElementById('queuePosLabel');
+  const countdownEl = document.getElementById('queueCountdown');
+  const etaText = document.getElementById('queueEtaText');
+  const cancelJobBtn = document.getElementById('cancelJobBtn');
+  const order = ['queued', 'printing', 'ready', 'completed'];
+
+  if (cancelJobBtn) {
+    cancelJobBtn.addEventListener('click', async () => {
+      if (!confirm('Cancel this print request?')) return;
+      cancelJobBtn.disabled = true;
+      cancelJobBtn.textContent = 'Cancelling…';
+      try {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(token)}/cancel`, { method: 'POST' });
+        const d = await res.json();
+        if (!res.ok) {
+          alert(d.error || 'Could not cancel request.');
+          cancelJobBtn.disabled = false;
+          cancelJobBtn.textContent = 'Cancel Request';
+          return;
+        }
+        renderJob(d.job);
+      } catch (_e) {
+        alert('Network error. Please try again.');
+        cancelJobBtn.disabled = false;
+        cancelJobBtn.textContent = 'Cancel Request';
+      }
+    });
+  }
+
+  let liveSeconds = {{ (job.eta_seconds or 0) | int }};
+  let currentStatus = {{ job.status | tojson }};
+
+  function fmtMMSS(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+
+  function renderJob(j) {
+    currentStatus = j.status;
+    liveSeconds = Math.max(0, Number(j.eta_seconds || 0));
+
+    pill.className = `status-pill status-${j.status}`;
+    pill.textContent = j.status;
+    if (cancelJobBtn) {
+      cancelJobBtn.style.display = j.status === 'queued' ? 'inline-flex' : 'none';
+    }
+
+    const idx = order.indexOf(j.status);
+    document.querySelectorAll('#statusSteps .status-node').forEach((el) => {
+      const i = order.indexOf(el.dataset.step);
+      el.classList.remove('done', 'active');
+      if (j.status === 'cancelled') return;
+      if (i < idx) el.classList.add('done');
+      else if (i === idx) el.classList.add('active');
+    });
+
+    if (j.status === 'queued') {
+      headline.textContent = 'You are in the Queue!';
+      timerCard.style.display = 'block';
+      timerCard.style.background = '#fffbeb';
+      timerCard.style.borderColor = '#fde68a';
+      posLabel.style.color = '#b45309';
+      countdownEl.style.color = '#92400e';
+      etaText.style.color = '#a16207';
+      posLabel.textContent = j.queue_position ? `Position #${j.queue_position} in Queue` : 'Waiting in Queue';
+      countdownEl.textContent = fmtMMSS(liveSeconds);
+      etaText.textContent = j.print_error
+        ? 'Printer needs attention — operator notified'
+        : (j.eta_label ? `Your print should start in ${j.eta_label}` : 'Waiting for printer');
+    } else if (j.status === 'printing') {
+      headline.textContent = 'Printing Now!';
+      timerCard.style.display = 'block';
+      timerCard.style.background = '#eff6ff';
+      timerCard.style.borderColor = '#bfdbfe';
+      posLabel.style.color = '#1d4ed8';
+      countdownEl.style.color = '#1e40af';
+      etaText.style.color = '#1d4ed8';
+      posLabel.textContent = j.printed_to ? `Printing on ${j.printed_to}` : 'Printing on machine';
+      countdownEl.textContent = fmtMMSS(liveSeconds);
+      etaText.textContent = j.print_method ? `Dispatched automatically via ${j.print_method}` : 'Almost ready — please wait at the counter';
+    } else if (j.status === 'ready') {
+      headline.textContent = 'Ready for Pickup!';
+      timerCard.style.display = 'none';
+    } else if (j.status === 'completed') {
+      headline.textContent = 'Completed — Thank you!';
+      timerCard.style.display = 'none';
+    } else {
+      headline.textContent = 'Job Cancelled';
+      timerCard.style.display = 'none';
+    }
+  }
+
+  renderJob({{ job | tojson }});
+
+  // Smooth 1-second local countdown tick
+  setInterval(() => {
+    if ((currentStatus === 'queued' || currentStatus === 'printing') && liveSeconds > 0) {
+      liveSeconds -= 1;
+      countdownEl.textContent = fmtMMSS(liveSeconds);
+    }
+  }, 1000);
+
+  // Sync with backend every 5 seconds
+  setInterval(async () => {
+    try {
+      const r = await fetch(`/api/jobs/${encodeURIComponent(token)}`);
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d.job) renderJob(d.job);
+    } catch (_e) {}
+  }, 5000);
+</script>
+{% endblock %}

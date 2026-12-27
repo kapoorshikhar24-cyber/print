@@ -1,0 +1,154 @@
+{% extends "user_base.html" %}
+{% block title %}Preview &amp; Print — {{ settings.shop_name }}{% endblock %}
+
+{% block content %}
+<div class="step-kicker">Step 4 of 4</div>
+<h1 class="step-title">Preview &amp; confirm</h1>
+<p class="step-sub">Double-check your document and details, then tap <strong>Apply for Print</strong>.</p>
+
+<div class="alert-box" id="alertBox" role="alert"></div>
+
+<div class="pdf-preview-wrap">
+  <iframe id="previewFrame" title="PDF Preview"></iframe>
+  <a id="openFullPdf" class="open-pdf-pill" href="#" target="_blank">Open Full PDF ↗</a>
+</div>
+
+<div class="summary-card" id="summaryCard"></div>
+
+<div class="total-banner">
+  <span>Estimated Total</span>
+  <span class="total-amt" id="totalAmt">{{ settings.currency }}0.00</span>
+</div>
+{% endblock %}
+
+{% block bottom_bar %}
+<div class="bottom-bar">
+  <a class="btn-u btn-u-back" href="{{ url_for('print_step_options', station=station) }}">← Back</a>
+  <button type="button" class="btn-u btn-u-primary" id="submitBtn">Apply for Print</button>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const STORAGE_KEY = 'printflow_user_wizard';
+  const station = {{ station | tojson }};
+  const S = {{ settings | tojson }};
+  const cur = S.currency || '₹';
+
+  function loadState() {
+    try { return JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}'); }
+    catch (_e) { return {}; }
+  }
+  function esc(v) {
+    return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  const state = loadState();
+  if (!state.customer_name) {
+    window.location.replace(`/print?station=${encodeURIComponent(station)}`);
+  } else if (!state.draft_id) {
+    window.location.replace(`/print/upload?station=${encodeURIComponent(station)}`);
+  }
+
+  const previewUrl = `/api/draft/${encodeURIComponent(state.draft_id)}/file`;
+  document.getElementById('previewFrame').src = `${previewUrl}#toolbar=0&view=FitH`;
+  document.getElementById('openFullPdf').href = previewUrl;
+
+  const totalPages = Number(state.total_pages || 1);
+  const copies = Number(state.copies || 1);
+  const colorMode = state.color_mode || 'bw';
+  const sides = state.sides || 'single';
+  const paperSize = state.paper_size || 'A4';
+  const orientation = state.orientation || 'portrait';
+  const finishing = state.finishing || 'none';
+  const pageRange = state.page_range || 'all';
+  const notes = state.notes || '';
+
+  function countPages(raw) {
+    const cleaned = (raw || '').trim().toLowerCase();
+    if (!cleaned || cleaned === 'all') return totalPages;
+    const set = new Set();
+    for (const part of cleaned.split(',').map((s) => s.trim()).filter(Boolean)) {
+      if (/^\d+$/.test(part)) set.add(parseInt(part, 10));
+      else if (/^\d+\s*-\s*\d+$/.test(part)) {
+        const [a, b] = part.split('-').map((n) => parseInt(n.trim(), 10));
+        for (let i = a; i <= b; i++) set.add(i);
+      }
+    }
+    return set.size || totalPages;
+  }
+
+  const selectedPages = countPages(pageRange);
+  const isColor = colorMode === 'color';
+  const isDuplex = sides !== 'single';
+  const mult = paperSize === 'A3' ? Number(S.a3_multiplier || 2) : 1;
+  const singleRate = Number(isColor ? S.color_single_rate : S.bw_single_rate);
+  const duplexRate = Number(isColor ? S.color_duplex_rate : S.bw_duplex_rate);
+  let perCopy = isDuplex
+    ? (Math.floor(selectedPages / 2) * duplexRate + (selectedPages % 2) * singleRate) * mult
+    : selectedPages * singleRate * mult;
+  if (finishing === 'stapled') perCopy += Number(S.staple_fee || 0);
+  if (finishing === 'spiral') perCopy += Number(S.spiral_binding_fee || 0);
+
+  document.getElementById('totalAmt').textContent = `${cur}${(perCopy * copies).toFixed(2)}`;
+
+  const rows = [
+    ['Name', state.customer_name],
+    ['Phone', state.customer_phone || '—'],
+    ['File', state.original_filename || 'document.pdf'],
+    ['Pages', `${selectedPages} of ${totalPages} (${pageRange})`],
+    ['Print', `${isColor ? 'Color' : 'Black & White'} · ${isDuplex ? 'Double-sided' : 'Single-sided'}`],
+    ['Copies', `${copies}`],
+    ['Paper', `${paperSize} · ${orientation === 'landscape' ? 'Landscape' : 'Portrait'}`],
+  ];
+  if (finishing !== 'none') rows.push(['Finishing', finishing === 'stapled' ? 'Stapled' : 'Spiral Binding']);
+  if (notes) rows.push(['Note', notes]);
+
+  document.getElementById('summaryCard').innerHTML = rows
+    .map(([k, v]) => `<div class="sum-row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`)
+    .join('');
+
+  const submitBtn = document.getElementById('submitBtn');
+  const alertBox = document.getElementById('alertBox');
+
+  submitBtn.addEventListener('click', async () => {
+    alertBox.classList.remove('show');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Sending to printer…';
+    try {
+      const res = await fetch(`/api/draft/${encodeURIComponent(state.draft_id)}/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_name: state.customer_name,
+          customer_phone: state.customer_phone,
+          station,
+          color_mode: colorMode,
+          sides,
+          copies,
+          page_range: pageRange,
+          paper_size: paperSize,
+          orientation,
+          finishing,
+          notes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alertBox.textContent = data.error || 'Could not submit print request.';
+        alertBox.classList.add('show');
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Apply for Print';
+        return;
+      }
+      sessionStorage.removeItem(STORAGE_KEY);
+      window.location.href = data.job.status_url;
+    } catch (_e) {
+      alertBox.textContent = 'Network error. Please try again.';
+      alertBox.classList.add('show');
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Apply for Print';
+    }
+  });
+</script>
+{% endblock %}

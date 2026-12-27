@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PrintFlow Express — Documentation</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --soft: #64748b;
+      --accent: #4f46e5;
+      --accent-soft: #eef2ff;
+      --ok: #0f766e;
+      --ok-bg: #f0fdfa;
+      --code-bg: #0f172a;
+      --code-text: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .hero {
+      background: linear-gradient(135deg, #0f172a 0%, #312e81 100%);
+      color: #fff;
+      padding: 3.2rem 1.5rem 2.6rem;
+    }
+    .wrap {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.14);
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-bottom: 0.85rem;
+    }
+    .hero h1 {
+      margin: 0 0 0.6rem;
+      font-size: clamp(1.85rem, 4vw, 2.5rem);
+      letter-spacing: -0.03em;
+    }
+    .hero p {
+      margin: 0;
+      color: rgba(255,255,255,0.86);
+      max-width: 680px;
+      font-size: 1.04rem;
+    }
+    main {
+      padding: 2rem 1.5rem 4rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.5rem 1.6rem;
+      margin-bottom: 1.35rem;
+      box-shadow: 0 6px 20px -14px rgba(15, 23, 42, 0.14);
+    }
+    h2 {
+      margin: 0 0 0.85rem;
+      font-size: 1.3rem;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    h3 {
+      margin: 1.15rem 0 0.45rem;
+      font-size: 1rem;
+      color: var(--accent);
+    }
+    ul, ol {
+      margin: 0.4rem 0 0.2rem;
+      padding-left: 1.25rem;
+    }
+    li {
+      margin-bottom: 0.4rem;
+      color: var(--muted);
+    }
+    li strong { color: var(--text); }
+    code {
+      background: var(--accent-soft);
+      color: #3730a3;
+      padding: 0.12rem 0.38rem;
+      border-radius: 6px;
+      font-size: 0.88em;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    pre {
+      background: var(--code-bg);
+      color: var(--code-text);
+      padding: 1rem 1.15rem;
+      border-radius: 12px;
+      overflow-x: auto;
+      font-size: 0.88rem;
+      line-height: 1.5;
+      margin: 0.65rem 0 0.9rem;
+    }
+    pre code {
+      background: transparent;
+      color: inherit;
+      padding: 0;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.9rem;
+      margin-top: 0.75rem;
+    }
+    .mini {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.9rem 1rem;
+    }
+    .mini strong {
+      display: block;
+      margin-bottom: 0.25rem;
+      color: var(--text);
+    }
+    .mini span {
+      font-size: 0.88rem;
+      color: var(--soft);
+    }
+    .tip {
+      margin-top: 0.9rem;
+      padding: 0.85rem 1rem;
+      border-radius: 12px;
+      background: var(--ok-bg);
+      border: 1px solid #99f6e4;
+      color: var(--ok);
+      font-size: 0.92rem;
+    }
+    footer {
+      text-align: center;
+      color: var(--soft);
+      font-size: 0.84rem;
+      padding-bottom: 2.5rem;
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <div class="badge">Windows 10 / 11 · Flask · Automated Printing</div>
+      <h1>PrintFlow Express</h1>
+      <p>A modular QR-based automated printout &amp; print shop management system with separate Customer and Admin panels, silent printing, strict spooler confirmation, and optional remote Print Station support.</p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="card">
+      <h2>Core Print Automation</h2>
+      <ul>
+        <li><strong>Auto-Print Enabled by Default:</strong> Clicking <strong>Apply for Print</strong> immediately wakes the sequential background print worker.</li>
+        <li><strong>No "Save As" Dialog:</strong> Virtual PDF/XPS printers (like <em>Microsoft Print to PDF</em>) write directly to <code>printed_output/</code> without any prompt.</li>
+        <li><strong>Auto-Open Output for Testing:</strong> Optional toggle in Admin automatically opens saved virtual PDFs on screen after printing completes.</li>
+        <li><strong>Wait-Until-Completed Queue:</strong> Only <strong>one job prints at a time</strong>. The worker requires both subprocess success and Windows spooler completion (<code>confirmed: true</code>) before marking a job <code>ready</code> and picking the next one. Timed-out/offline jobs remain <code>queued</code> with a clear error message.</li>
+        <li><strong>Silent Engine Priority:</strong> <strong>SumatraPDF</strong> → <strong>QtPdf Direct Print</strong> (<code>PySide6</code>) → <strong>Windows ShellExecute</strong> → <strong>CUPS <code>lp</code></strong>.</li>
+        <li><strong>Remote Print Station Mode:</strong> Run <code>print_agent.py</code> on a separate PC connected to the printer to pull and execute jobs over the LAN.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>Customer Flow (Mobile-First, 4 Steps)</h2>
+      <div class="grid">
+        <div class="mini">
+          <strong>1. /print — Details</strong>
+          <span>Name &amp; mobile number. Shows custom message if shop is toggled Closed.</span>
+        </div>
+        <div class="mini">
+          <strong>2. /print/upload — Upload</strong>
+          <span>PDF, JPG, PNG, or WEBP (auto-converted to PDF with EXIF rotation). Long filenames wrap cleanly.</span>
+        </div>
+        <div class="mini">
+          <strong>3. /print/options — Options</strong>
+          <span>All Pages or Select Pages with tap-to-toggle page chips, B&amp;W/Color, Single/Double, Copies &amp; More Options.</span>
+        </div>
+        <div class="mini">
+          <strong>4. /print/preview — Print</strong>
+          <span>Embedded PDF preview, live total price, Apply for Print, and live tracking ticket (<code>/status/&lt;token&gt;</code>) with cancel while queued.</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Admin Console (<code>/admin</code>)</h2>
+      <ul>
+        <li><strong>Mandatory Admin Login (Fail-Closed):</strong> First visit redirects to <code>/admin/login</code> to create your Admin Username &amp; Password/PIN (no hardcoded credentials). Includes 5-attempt lockout, 8-hour <code>HttpOnly</code> sessions, <strong>Lock</strong> button, and audit logging.</li>
+        <li><strong>Live Print Queue:</strong> Filter, search, preview, download original or saved output PDF, <strong>Pause / Resume</strong>, <strong>Emergency Stop</strong>, <strong>↑ First</strong> priority bump, <strong>Retry</strong>, and one-click <strong>Reprint</strong>.</li>
+        <li><strong>Printer Health &amp; Sound Alerts:</strong> Live Windows spooler status pill plus Web Audio chime alerts for new jobs and failures.</li>
+        <li><strong>QR &amp; Poster:</strong> Auto-detected LAN IP, custom counter label, PNG download, copy link, and printable <em>"Scan to Print"</em> poster.</li>
+        <li><strong>Pricing, Coupons &amp; Reports:</strong> Exact <code>Decimal</code> pricing (duplex, A3/A5, N-up 1/2/4/6/9/16, stapling, spiral, lamination, tax %, min order), promo codes, analytics API (<code>/api/admin/reports</code>), and CSV export (<code>/api/admin/reports/export.csv</code>).</li>
+        <li><strong>Shop Open/Closed Toggle:</strong> Pause new customer submissions with a custom message shown on the QR portal.</li>
+        <li><strong>History, Storage &amp; Backups:</strong> Searchable audit log, auto-cleanup retention, manual cleanup, online SQLite backups (<code>backups/</code>), and SSE heartbeat (<code>/api/events</code>).</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>Quick Start (Windows 10 / 11)</h2>
+      <h3>1. Install Dependencies</h3>
+      <pre><code>.\install.ps1</code></pre>
+      <h3>2. Start the Server</h3>
+      <pre><code>.\start_server.ps1</code></pre>
+      <ul>
+        <li><strong>Customer QR Portal:</strong> <code>http://&lt;LAN-IP&gt;:5000/print</code></li>
+        <li><strong>Admin Console:</strong> <code>http://127.0.0.1:5000/admin</code></li>
+        <li><strong>Stop Server:</strong> <code>.\stop_server.ps1</code></li>
+      </ul>
+      <h3>3. Optional: Remote Designated Print Station</h3>
+      <pre><code>.\start_agent.ps1 -Server http://&lt;SERVER-LAN-IP&gt;:5000 -Name "Counter-1-PC"</code></pre>
+      <h3>4. Backup &amp; Automated Tests</h3>
+      <pre><code>.\backup_database.ps1
+python -m pytest -v</code></pre>
+      <div class="tip">
+        <strong>USB Printer Tip (Windows 10 / 11):</strong> Install your printer's official manufacturer driver (rather than the generic <em>Microsoft IPP Class Driver</em>), print a Windows Test Page once to confirm hardware works, then select it under <strong>Admin → Printer &amp; Security → Target Printer</strong>.
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Project Layout</h2>
+      <pre><code>app.py                  # Flask server, core routes, SQLite schema, sequential queue worker
+config.py               # .env configuration, directories, rotating logger (logs/printflow.log)
+qt_print.py             # Standalone silent PDF printer (QtPdf + QPrinter + spooler wait)
+print_agent.py          # Remote Designated Print Station polling agent
+services/               # pricing_service, pdf_service, printer_service, cleanup_service
+routes/                 # extended_routes (estimate, coupons, reports/CSV, backup, SSE)
+tests/                  # Automated pytest suite (pricing, PDF, API, auth, queue)
+templates/              # Mobile customer wizard, status ticket, shop closed, admin &amp; login UI
+static/                 # CSS &amp; JS assets
+install.ps1             # Windows installer
+start_server.ps1        # Server launcher (auto-restart)
+start_agent.ps1         # Remote agent launcher
+stop_server.ps1         # Stop server on port 5000
+backup_database.ps1     # On-demand online SQLite backup
+.env.example            # Sample environment configuration</code></pre>
+    </section>
+  </main>
+
+  <footer>PrintFlow Express — Automated QR Printout System</footer>
+</body>
+</html>

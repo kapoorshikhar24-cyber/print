@@ -1,0 +1,374 @@
+{% extends "user_base.html" %}
+{% block title %}Print Options — {{ settings.shop_name }}{% endblock %}
+
+{% block content %}
+<div class="step-kicker">Step 3 of 4</div>
+<h1 class="step-title">Choose print options</h1>
+<p class="step-sub"><span id="docSummary">Your PDF</span> — pick how you want it printed.</p>
+
+<div class="alert-box" id="alertBox" role="alert"></div>
+
+<div class="choice-group">
+  <div class="choice-label">Color</div>
+  <div class="choice-grid" data-field="color_mode">
+    <button type="button" class="choice-btn active" data-val="bw">
+      <span class="choice-title">Black &amp; White</span>
+      <span class="choice-sub">{{ settings.currency }}{{ "%.0f"|format(settings.bw_single_rate) }}/page</span>
+    </button>
+    <button type="button" class="choice-btn" data-val="color">
+      <span class="choice-title">Color</span>
+      <span class="choice-sub">{{ settings.currency }}{{ "%.0f"|format(settings.color_single_rate) }}/page</span>
+    </button>
+  </div>
+</div>
+
+<div class="choice-group">
+  <div class="choice-label">Sides</div>
+  <div class="choice-grid" data-field="sides">
+    <button type="button" class="choice-btn active" data-val="single">
+      <span class="choice-title">Single-sided</span>
+      <span class="choice-sub">One side per sheet</span>
+    </button>
+    <button type="button" class="choice-btn" data-val="duplex-long">
+      <span class="choice-title">Double-sided</span>
+      <span class="choice-sub">Both sides</span>
+    </button>
+  </div>
+</div>
+
+<div class="copies-row">
+  <div>
+    <div style="font-weight: 700; font-size: 0.96rem;">Copies</div>
+    <div style="font-size: 0.78rem; color: var(--soft);">Number of full sets</div>
+  </div>
+  <div class="copies-stepper">
+    <button type="button" id="minusBtn" aria-label="Decrease copies">−</button>
+    <span id="copiesVal">1</span>
+    <button type="button" id="plusBtn" aria-label="Increase copies">+</button>
+  </div>
+</div>
+
+<div class="choice-group" id="pagesGroup">
+  <div class="choice-label">Pages to Print</div>
+  <div class="choice-grid" data-field="page_mode">
+    <button type="button" class="choice-btn active" data-val="all">
+      <span class="choice-title">All Pages</span>
+      <span class="choice-sub" id="allPagesSub">Every page</span>
+    </button>
+    <button type="button" class="choice-btn" data-val="custom">
+      <span class="choice-title">Select Pages</span>
+      <span class="choice-sub">Pick specific pages</span>
+    </button>
+  </div>
+  <div class="pages-box" id="customPagesBox" hidden>
+    <div class="field" style="margin-bottom: 0.45rem;">
+      <label for="pageRange">Type page numbers or ranges</label>
+      <input type="text" id="pageRange" value="all" placeholder="e.g. 1-3, 5, 9">
+      <div class="field-hint" id="rangeHint">Enter pages between 1–1 (e.g. 1-3, 5).</div>
+    </div>
+    <div class="pages-meta-row">
+      <span id="selectedCountLabel">0 selected</span>
+      <span>
+        <button type="button" class="page-chip-link" id="selectAllPagesBtn">All</button>
+        <button type="button" class="page-chip-link" id="clearPagesBtn">Clear</button>
+      </span>
+    </div>
+    <div class="pages-chips" id="pageChips"></div>
+  </div>
+</div>
+
+<details class="more-options" id="moreOptions">
+  <summary>
+    <span>More options (optional)</span>
+    <span>▾</span>
+  </summary>
+  <div class="more-options-body">
+    <div class="field">
+      <label for="paperSize">Paper Size</label>
+      <select id="paperSize">
+        <option value="A4">A4 (Standard)</option>
+        <option value="A3">A3 (Large — {{ settings.a3_multiplier }}× rate)</option>
+        <option value="Letter">Letter</option>
+        <option value="Legal">Legal</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="orientation">Orientation</label>
+      <select id="orientation">
+        <option value="portrait">Portrait</option>
+        <option value="landscape">Landscape</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="finishing">Finishing</label>
+      <select id="finishing">
+        <option value="none">None (Loose sheets)</option>
+        <option value="stapled">Stapled (+{{ settings.currency }}{{ "%.0f"|format(settings.staple_fee) }}/copy)</option>
+        <option value="spiral">Spiral Binding (+{{ settings.currency }}{{ "%.0f"|format(settings.spiral_binding_fee) }}/copy)</option>
+      </select>
+    </div>
+    <div class="field" style="margin-bottom: 0;">
+      <label for="notes">Note for counter (optional)</label>
+      <textarea id="notes" placeholder="Any special instruction…"></textarea>
+    </div>
+  </div>
+</details>
+
+<div class="price-pill-bar">
+  <span>Estimated Total</span>
+  <strong id="estTotal">{{ settings.currency }}0.00</strong>
+</div>
+{% endblock %}
+
+{% block bottom_bar %}
+<div class="bottom-bar">
+  <a class="btn-u btn-u-back" href="{{ url_for('print_step_upload', station=station) }}">← Back</a>
+  <button type="button" class="btn-u btn-u-primary" id="nextBtn">Preview &amp; Print →</button>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const STORAGE_KEY = 'printflow_user_wizard';
+  const station = {{ station | tojson }};
+  const S = {{ settings | tojson }};
+  const cur = S.currency || '₹';
+
+  function loadState() {
+    try { return JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}'); }
+    catch (_e) { return {}; }
+  }
+  function saveState(patch) {
+    const next = Object.assign(loadState(), patch, { station });
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    return next;
+  }
+
+  const state = loadState();
+  if (!state.customer_name) {
+    window.location.replace(`/print?station=${encodeURIComponent(station)}`);
+  } else if (!state.draft_id) {
+    window.location.replace(`/print/upload?station=${encodeURIComponent(station)}`);
+  }
+
+  const totalPages = Number(state.total_pages || 1);
+  document.getElementById('docSummary').textContent = `${state.original_filename || 'Document'} (${totalPages} page${totalPages === 1 ? '' : 's'})`;
+  document.getElementById('allPagesSub').textContent = `${totalPages} page${totalPages === 1 ? '' : 's'}`;
+  document.getElementById('rangeHint').textContent = `Tap pages below or type ranges between 1–${totalPages} (e.g. 1-3, 5).`;
+
+  const opts = {
+    color_mode: state.color_mode || 'bw',
+    sides: state.sides || 'single',
+    copies: Number(state.copies || 1),
+    page_mode: (state.page_range && state.page_range !== 'all') ? 'custom' : 'all',
+    page_range: state.page_range || 'all',
+    paper_size: state.paper_size || 'A4',
+    orientation: state.orientation || 'portrait',
+    finishing: state.finishing || 'none',
+    notes: state.notes || '',
+  };
+
+  const customPagesBox = document.getElementById('customPagesBox');
+  const pageChipsEl = document.getElementById('pageChips');
+  const selectedCountLabel = document.getElementById('selectedCountLabel');
+  const pageRange = document.getElementById('pageRange');
+
+  function compressPages(set) {
+    const nums = Array.from(set).sort((a, b) => a - b);
+    if (!nums.length) return '';
+    const out = [];
+    let start = nums[0];
+    let prev = nums[0];
+    for (let i = 1; i <= nums.length; i++) {
+      if (nums[i] === prev + 1) {
+        prev = nums[i];
+      } else {
+        out.push(start === prev ? `${start}` : `${start}-${prev}`);
+        start = nums[i];
+        prev = nums[i];
+      }
+    }
+    return out.join(', ');
+  }
+
+  function expandRangeToSet(raw) {
+    const cleaned = (raw || '').trim().toLowerCase();
+    if (!cleaned || cleaned === 'all') {
+      return new Set(Array.from({ length: totalPages }, (_, i) => i + 1));
+    }
+    const set = new Set();
+    for (const part of cleaned.split(',').map((s) => s.trim()).filter(Boolean)) {
+      if (/^\d+$/.test(part)) {
+        const p = parseInt(part, 10);
+        if (p >= 1 && p <= totalPages) set.add(p);
+      } else if (/^\d+\s*-\s*\d+$/.test(part)) {
+        const [a, b] = part.split('-').map((n) => parseInt(n.trim(), 10));
+        if (a >= 1 && b >= a && b <= totalPages) {
+          for (let i = a; i <= b; i++) set.add(i);
+        }
+      }
+    }
+    return set;
+  }
+
+  function syncPageChips() {
+    const sel = expandRangeToSet(pageRange.value);
+    selectedCountLabel.textContent = `${sel.size} of ${totalPages} page${totalPages === 1 ? '' : 's'} selected`;
+    if (totalPages > 60) {
+      pageChipsEl.innerHTML = `<div class="field-hint">Document has ${totalPages} pages — type the range above (e.g. 1-5, 12).</div>`;
+      return;
+    }
+    pageChipsEl.innerHTML = '';
+    for (let p = 1; p <= totalPages; p++) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'page-chip' + (sel.has(p) ? ' selected' : '');
+      b.textContent = String(p);
+      b.addEventListener('click', () => {
+        const next = expandRangeToSet(pageRange.value);
+        if (next.has(p)) next.delete(p);
+        else next.add(p);
+        pageRange.value = next.size === totalPages ? 'all' : compressPages(next);
+        syncPageChips();
+        updatePrice();
+      });
+      pageChipsEl.appendChild(b);
+    }
+  }
+
+  function updatePageModeUI() {
+    customPagesBox.hidden = opts.page_mode !== 'custom';
+    if (opts.page_mode === 'all') {
+      pageRange.value = 'all';
+    } else if (pageRange.value.trim().toLowerCase() === 'all') {
+      pageRange.value = '';
+    }
+    syncPageChips();
+  }
+
+  document.getElementById('selectAllPagesBtn').addEventListener('click', () => {
+    pageRange.value = compressPages(new Set(Array.from({ length: totalPages }, (_, i) => i + 1)));
+    syncPageChips();
+    updatePrice();
+  });
+  document.getElementById('clearPagesBtn').addEventListener('click', () => {
+    pageRange.value = '';
+    syncPageChips();
+    updatePrice();
+  });
+
+  // Restore controls
+  document.querySelectorAll('.choice-grid[data-field]').forEach((grid) => {
+    const field = grid.dataset.field;
+    grid.querySelectorAll('.choice-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.val === opts[field]);
+      btn.addEventListener('click', () => {
+        grid.querySelectorAll('.choice-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        opts[field] = btn.dataset.val;
+        if (field === 'page_mode') updatePageModeUI();
+        updatePrice();
+      });
+    });
+  });
+
+  const copiesVal = document.getElementById('copiesVal');
+  copiesVal.textContent = opts.copies;
+  document.getElementById('minusBtn').addEventListener('click', () => {
+    opts.copies = Math.max(1, opts.copies - 1);
+    copiesVal.textContent = opts.copies;
+    updatePrice();
+  });
+  document.getElementById('plusBtn').addEventListener('click', () => {
+    opts.copies = Math.min(200, opts.copies + 1);
+    copiesVal.textContent = opts.copies;
+    updatePrice();
+  });
+
+  const paperSize = document.getElementById('paperSize');
+  const orientation = document.getElementById('orientation');
+  const finishing = document.getElementById('finishing');
+  const notes = document.getElementById('notes');
+  pageRange.value = opts.page_range;
+  updatePageModeUI();
+  paperSize.value = opts.paper_size;
+  orientation.value = opts.orientation;
+  finishing.value = opts.finishing;
+  notes.value = opts.notes;
+
+  function parseRange(raw) {
+    const cleaned = (raw || '').trim().toLowerCase();
+    if (!cleaned || cleaned === 'all') return { ok: true, count: totalPages, label: 'all' };
+    const set = new Set();
+    for (const part of cleaned.split(',').map((s) => s.trim()).filter(Boolean)) {
+      if (/^\d+$/.test(part)) {
+        const p = parseInt(part, 10);
+        if (p < 1 || p > totalPages) return { ok: false, error: `Page ${p} is out of range (1–${totalPages}).` };
+        set.add(p);
+      } else if (/^\d+\s*-\s*\d+$/.test(part)) {
+        const [a, b] = part.split('-').map((n) => parseInt(n.trim(), 10));
+        if (a < 1 || b < 1 || a > b || b > totalPages) return { ok: false, error: `Range "${part}" out of bounds (1–${totalPages}).` };
+        for (let i = a; i <= b; i++) set.add(i);
+      } else {
+        return { ok: false, error: `Invalid page format "${part}".` };
+      }
+    }
+    return { ok: true, count: set.size, label: cleaned };
+  }
+
+  function updatePrice() {
+    opts.page_range = pageRange.value.trim() || 'all';
+    opts.paper_size = paperSize.value;
+    opts.orientation = orientation.value;
+    opts.finishing = finishing.value;
+    opts.notes = notes.value.trim();
+
+    const r = parseRange(opts.page_range);
+    const pages = r.ok ? r.count : 0;
+    const isColor = opts.color_mode === 'color';
+    const isDuplex = opts.sides !== 'single';
+    const mult = opts.paper_size === 'A3' ? Number(S.a3_multiplier || 2) : 1;
+    const singleRate = Number(isColor ? S.color_single_rate : S.bw_single_rate);
+    const duplexRate = Number(isColor ? S.color_duplex_rate : S.bw_duplex_rate);
+
+    let perCopy = isDuplex
+      ? (Math.floor(pages / 2) * duplexRate + (pages % 2) * singleRate) * mult
+      : pages * singleRate * mult;
+
+    if (opts.finishing === 'stapled') perCopy += Number(S.staple_fee || 0);
+    if (opts.finishing === 'spiral') perCopy += Number(S.spiral_binding_fee || 0);
+
+    document.getElementById('estTotal').textContent = `${cur}${(perCopy * opts.copies).toFixed(2)}`;
+  }
+
+  pageRange.addEventListener('input', () => {
+    syncPageChips();
+    updatePrice();
+  });
+  [paperSize, orientation, finishing, notes].forEach((el) => {
+    el.addEventListener('input', updatePrice);
+    el.addEventListener('change', updatePrice);
+  });
+
+  document.getElementById('nextBtn').addEventListener('click', () => {
+    const alertBox = document.getElementById('alertBox');
+    alertBox.classList.remove('show');
+    if (opts.page_mode === 'custom' && !pageRange.value.trim()) {
+      alertBox.textContent = 'Please select at least one page to print (or choose All Pages).';
+      alertBox.classList.add('show');
+      return;
+    }
+    const r = parseRange(opts.page_mode === 'all' ? 'all' : pageRange.value);
+    if (!r.ok) {
+      alertBox.textContent = r.error;
+      alertBox.classList.add('show');
+      return;
+    }
+    opts.page_range = r.label;
+    saveState(opts);
+    window.location.href = `/print/preview?station=${encodeURIComponent(station)}`;
+  });
+
+  updatePrice();
+</script>
+{% endblock %}

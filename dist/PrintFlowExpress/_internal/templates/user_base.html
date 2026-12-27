@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>{% block title %}{{ settings.shop_name }}{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/user.css') }}">
+</head>
+<body>
+  <div class="user-shell">
+    <header class="user-header">
+      <div class="user-header-top">
+        <a class="user-brand" href="{{ url_for('print_portal', station=station) }}">
+          <span class="user-brand-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 6 2 18 2 18 9"></polyline>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+              <rect x="6" y="14" width="12" height="8"></rect>
+            </svg>
+          </span>
+          <span>{{ settings.shop_name }}</span>
+        </a>
+        <span class="user-station">{{ station }}</span>
+      </div>
+
+      {% if step %}
+      <nav class="stepper-bar" aria-label="Progress">
+        <div class="stepper-seg {% if step > 1 %}done{% elif step == 1 %}active{% endif %}">
+          <div class="stepper-track"></div>
+          <span class="stepper-label">1. You</span>
+        </div>
+        <div class="stepper-seg {% if step > 2 %}done{% elif step == 2 %}active{% endif %}">
+          <div class="stepper-track"></div>
+          <span class="stepper-label">2. Upload</span>
+        </div>
+        <div class="stepper-seg {% if step > 3 %}done{% elif step == 3 %}active{% endif %}">
+          <div class="stepper-track"></div>
+          <span class="stepper-label">3. Options</span>
+        </div>
+        <div class="stepper-seg {% if step == 4 %}active{% endif %}">
+          <div class="stepper-track"></div>
+          <span class="stepper-label">4. Print</span>
+        </div>
+      </nav>
+      {% endif %}
+    </header>
+
+    <main class="user-main">
+      {% block content %}{% endblock %}
+    </main>
+
+    {% block bottom_bar %}{% endblock %}
+  </div>
+
+  {% block scripts %}{% endblock %}
+</body>
+</html>
