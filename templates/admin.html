@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ settings.shop_name }} — Admin Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">
+</head>
+<body>
+  <div class="admin-shell no-print">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar">
+      <a class="sb-brand" href="{{ url_for('admin_dashboard') }}">
+        <span class="sb-logo" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 6 2 18 2 18 9"></polyline>
+            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+            <rect x="6" y="14" width="12" height="8"></rect>
+          </svg>
+        </span>
+        <span>
+          <div class="sb-brand-name" id="sbShopName">{{ settings.shop_name }}</div>
+          <div class="sb-brand-tag">Admin Console</div>
+        </span>
+      </a>
+
+      <nav class="sb-nav" aria-label="Admin sections">
+        <button type="button" class="sb-link active" data-panel="queue">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          <span>Live Queue</span>
+          <span class="sb-badge tabular" id="sbQueueBadge">0</span>
+        </button>
+
+        <button type="button" class="sb-link" data-panel="qr">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+          <span>QR &amp; Poster</span>
+        </button>
+
+        <button type="button" class="sb-link" data-panel="pricing">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+          <span>Pricing &amp; Shop</span>
+        </button>
+
+        <button type="button" class="sb-link" data-panel="printer">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+          <span>Printer &amp; Security</span>
+        </button>
+
+        <button type="button" class="sb-link" data-panel="history">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>History &amp; Storage</span>
+        </button>
+      </nav>
+
+      <div class="sb-footer">
+        <a class="sb-link" href="{{ url_for('print_portal') }}" target="_blank">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          <span>Open User Flow</span>
+        </a>
+        <div class="sb-status">
+          <span class="live-dot"></span>
+          <span>Live · LAN {{ lan_ip }}</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-area">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">Live Print Queue</h1>
+          <p id="pageSub">Monitor incoming jobs, preview PDFs, and trigger printing on this computer.</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="btn btn-secondary btn-sm" id="printerHealthPill" data-goto="printer" style="cursor:pointer;" title="Live Windows printer health">Printer: …</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="soundToggleBtn" title="Toggle sound alerts for new jobs &amp; errors">Alerts: ON</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="pauseQueueBtn" title="Pause or resume automated printing">Pause Queue</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="autoPrintPill" data-goto="printer" title="Open Printer Setup">Auto-Print: …</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="refreshBtn">Refresh</button>
+          <button type="button" class="btn btn-primary btn-sm" data-goto="qr">Counter QR</button>
+          {% if pin_enabled %}
+          <form method="POST" action="{{ url_for('admin_logout') }}" style="display:inline;margin:0;">
+            <button type="submit" class="btn btn-secondary btn-sm">Lock</button>
+          </form>
+          {% endif %}
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- PANEL 1: LIVE QUEUE -->
+        <section class="panel active" id="panel-queue">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Queued</span></div>
+              <div class="kpi-value tabular kpi-accent-warn" id="statQueued">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Printing</span></div>
+              <div class="kpi-value tabular kpi-accent-info" id="statPrinting">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Ready for Pickup</span></div>
+              <div class="kpi-value tabular kpi-accent-ok" id="statReady">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Total Revenue</span></div>
+              <div class="kpi-value tabular kpi-accent-primary" id="statRevenue">{{ settings.currency }}0.00</div>
+            </div>
+          </div>
+
+          <div id="activePrinterBanner" style="display:none;margin-bottom:1rem;padding:0.85rem 1.15rem;border-radius:12px;background:var(--info-bg);border:1px solid #bfdbfe;color:var(--info);font-size:0.9rem;font-weight:700;align-items:center;justify-content:space-between;gap:1rem;">
+            <span id="activePrinterText">Printer is printing…</span>
+            <span class="tabular" id="activePrinterEta"></span>
+          </div>
+
+          <div class="card">
+            <div class="filter-bar">
+              <div class="tabs" id="statusTabs">
+                <button type="button" class="tab-btn active" data-status="all">All</button>
+                <button type="button" class="tab-btn" data-status="queued">Queued</button>
+                <button type="button" class="tab-btn" data-status="printing">Printing</button>
+                <button type="button" class="tab-btn" data-status="ready">Ready</button>
+                <button type="button" class="tab-btn" data-status="completed">Completed</button>
+                <button type="button" class="tab-btn" data-status="cancelled">Cancelled</button>
+              </div>
+              <input type="text" id="queueSearch" placeholder="Search token, name, phone, or file…" style="max-width: 280px;">
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Token</th>
+                    <th>Customer</th>
+                    <th>Document</th>
+                    <th>Options</th>
+                    <th>Total</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="queueBody">
+                  <tr><td colspan="7" style="text-align:center;color:var(--text-soft);padding:2.2rem;">Loading print queue…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANEL 2: QR & POSTER -->
+        <section class="panel" id="panel-qr">
+          <div class="split-grid">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Counter QR Configuration</h2>
+                  <p class="card-sub">Point phones on your Wi-Fi straight to the 4-step mobile print flow.</p>
+                </div>
+              </div>
+              <div class="form-grid" style="grid-template-columns: 1fr;">
+                <div class="field">
+                  <label for="qrBaseUrl">Website Base URL</label>
+                  <input type="url" id="qrBaseUrl" value="{{ default_base_url }}">
+                  <span class="hint">Auto-detected LAN IP: <strong>{{ lan_ip }}</strong>. Replace with your public domain when hosting online.</span>
+                </div>
+                <div class="field">
+                  <label for="qrStation">Counter / Desk Label</label>
+                  <input type="text" id="qrStation" value="{{ settings.default_station }}" placeholder="e.g. Counter 1, Reception, Lab 2">
+                </div>
+                <div class="field">
+                  <label for="qrTargetUrl">Full Destination Link</label>
+                  <input type="text" id="qrTargetUrl" readonly style="background: var(--surface-subtle);">
+                </div>
+                <div class="btn-row" style="margin-top: 0.35rem;">
+                  <button type="button" class="btn btn-primary" id="copyUrlBtn">Copy Link</button>
+                  <a class="btn btn-secondary" id="downloadQrBtn" href="#" download="printflow-qr.png">Download PNG</a>
+                  <button type="button" class="btn btn-secondary" id="printPosterBtn">Print Poster</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">Live QR Preview</h2>
+              </div>
+              <div class="qr-showcase">
+                <img id="qrImage" src="" alt="Generated QR Code">
+                <div style="font-weight: 800; font-size: 1.05rem; margin-top: 0.9rem;">Scan to Print</div>
+                <div class="hint" id="qrStationBadge" style="margin-top: 0.2rem; font-weight: 700; color: var(--primary);">{{ settings.default_station }}</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANEL 3: PRICING & SHOP -->
+        <section class="panel" id="panel-pricing">
+          <form id="settingsForm">
+            <div class="split-grid">
+              <div>
+                <div class="card">
+                  <div class="card-head">
+                    <div>
+                      <h2 class="card-title">Shop Identity</h2>
+                      <p class="card-sub">Displayed on both the customer mobile portal and printed QR poster.</p>
+                    </div>
+                  </div>
+                  <div class="form-grid">
+                    <div class="field">
+                      <label for="setShopName">Shop Name</label>
+                      <input type="text" id="setShopName" name="shop_name" value="{{ settings.shop_name }}">
+                    </div>
+                    <div class="field">
+                      <label for="setCurrency">Currency Symbol</label>
+                      <input type="text" id="setCurrency" name="currency" value="{{ settings.currency }}">
+                    </div>
+                    <div class="field">
+                      <label for="setTagline">Tagline</label>
+                      <input type="text" id="setTagline" name="tagline" value="{{ settings.tagline }}">
+                    </div>
+                    <div class="field">
+                      <label for="setDefaultStation">Default Counter Label</label>
+                      <input type="text" id="setDefaultStation" name="default_station" value="{{ settings.default_station }}">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="card-head">
+                    <div>
+                      <h2 class="card-title">Print Rates</h2>
+                      <p class="card-sub">Prices are automatically applied and verified server-side for every order.</p>
+                    </div>
+                  </div>
+                  <div class="form-grid">
+                    <div class="field">
+                      <label for="setBwSingle">B&amp;W Single-Sided (per page)</label>
+                      <div class="input-prefix"><span class="cur-sym">{{ settings.currency }}</span><input type="number" step="0.5" min="0" id="setBwSingle" name="bw_single_rate" value="{{ settings.bw_single_rate }}"></div>
+                    </div>
+                    <div class="field">
+                      <label for="setBwDuplex">B&amp;W Double-Sided (per sheet)</label>
+                      <div class="input-prefix"><span class="cur-sym">{{ settings.currency }}</span><input type="number" step="0.5" min="0" id="setBwDuplex" name="bw_duplex_rate" value="{{ settings.bw_duplex_rate }}"></div>
+                    </div>
+                    <div class="field">
+                      <label for="setColorSingle">Color Single-Sided (per page)</label>
+                      <div class="input-prefix"><span class="cur-sym">{{ settings.currency }}</span><input type="number" step="0.5" min="0" id="setColorSingle" name="color_single_rate" value="{{ settings.color_single_rate }}"></div>
+                    </div>
+                    <div class="field">
+                      <label for="setColorDuplex">Color Double-Sided (per sheet)</label>
+                      <div class="input-prefix"><span class="cur-sym">{{ settings.currency }}</span><input type="number" step="0.5" min="0" id="setColorDuplex" name="color_duplex_rate" value="{{ settings.color_duplex_rate }}"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="card-head">
+                    <div>
+                      <h2 class="card-title">Finishing &amp; Paper Multipliers</h2>
+                      <p class="card-sub">Extra charges per copy and A3 paper multiplier.</p>
+                    </div>
+                  </div>
+                  <div class="form-grid three">
+                    <div class="field">
+                      <label for="setStaple">Stapling Fee / copy</label>
+                      <div class="input-prefix"><span class="cur-sym">{{ settings.currency }}</span><input type="number" step="0.5" min="0" id="setStaple" name="staple_fee" value="{{ settings.staple_fee }}"></div>
+                    </div>
+                    <div class="field">
+                      <label for="setSpiral">Spiral Binding / copy</label>
+                      <div class="input-prefix"><span class="cur-sym">{{ settings.currency }}</span><input type="number" step="1" min="0" id="setSpiral" name="spiral_binding_fee" value="{{ settings.spiral_binding_fee }}"></div>
+                    </div>
+                    <div class="field">
+                      <label for="setA3Mult">A3 Size Multiplier</label>
+                      <div class="input-prefix"><span>×</span><input type="number" step="0.25" min="1" id="setA3Mult" name="a3_multiplier" value="{{ settings.a3_multiplier }}"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="save-bar">
+                  <span style="font-size: 0.9rem; font-weight: 600;">Changes apply immediately to new customer orders.</span>
+                  <button type="submit" class="btn btn-primary" style="background: #6366f1;">Save All Settings</button>
+                </div>
+              </div>
+
+              <!-- Live Pricing Preview -->
+              <div class="card" style="position: sticky; top: 88px;">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Live Price Simulator</h2>
+                    <p class="card-sub">Preview what customers see for sample jobs.</p>
+                  </div>
+                </div>
+                <div class="sim-box">
+                  <div class="sim-row"><span>1 page B&amp;W (Single)</span><strong id="sim1Bw">—</strong></div>
+                  <div class="sim-row"><span>10 pages B&amp;W (Single)</span><strong id="sim10Bw">—</strong></div>
+                  <div class="sim-row"><span>10 pages B&amp;W (Double)</span><strong id="sim10BwDup">—</strong></div>
+                  <div class="sim-row"><span>5 pages Color (Single)</span><strong id="sim5Col">—</strong></div>
+                  <div class="sim-row"><span>10 pages B&amp;W + Stapled</span><strong id="sim10Staple">—</strong></div>
+                  <div class="sim-row"><span>20 pages B&amp;W + Spiral</span><strong id="sim20Spiral">—</strong></div>
+                  <div class="sim-row"><span>2 pages A3 Color</span><strong id="sim2A3">—</strong></div>
+                </div>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <!-- PANEL 4: PRINTER SETUP -->
+        <section class="panel" id="panel-printer">
+          <div class="card" style="max-width: 760px;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Computer Printer &amp; Auto-Print</h2>
+                <p class="card-sub">Control which printer on this computer receives print jobs.</p>
+              </div>
+              <span class="badge badge-printing" id="printerEngineBadge">Detecting…</span>
+            </div>
+
+            <div class="field" style="margin-bottom: 1.1rem;">
+              <label for="selectedPrinter">Target Printer</label>
+              <select id="selectedPrinter">
+                <option value="">System Default Printer</option>
+              </select>
+            </div>
+
+            <div class="field" style="margin-bottom: 1.1rem;">
+              <label for="printMode">Print Execution Device</label>
+              <select id="printMode">
+                <option value="server">This Server PC (Direct local printing)</option>
+                <option value="agent">Remote Designated Print Station (via print_agent.py)</option>
+              </select>
+              <span class="hint" id="agentStatusHint">Use <strong>This Server PC</strong> when the printer is attached here, or run <code>python print_agent.py --server http://{{ lan_ip }}:5000</code> on another designated PC.</span>
+            </div>
+
+            <div class="toggle-card" style="margin-bottom: 1.1rem;">
+              <div>
+                <div style="font-weight: 700; font-size: 0.95rem;">Auto-print when customer submits</div>
+                <div class="hint">Queues jobs sequentially so one prints at a time and automatically starts the next when done.</div>
+              </div>
+              <label class="switch" aria-label="Toggle auto-print">
+                <input type="checkbox" id="autoPrintToggle">
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="toggle-card" style="margin-bottom: 1.1rem;">
+              <div>
+                <div style="font-weight: 700; font-size: 0.95rem;">Auto-open saved PDF after virtual print</div>
+                <div class="hint">When testing with <em>Microsoft Print to PDF</em>, automatically opens the printed PDF on screen so you can confirm it finished.</div>
+              </div>
+              <label class="switch" aria-label="Toggle auto-open output PDF">
+                <input type="checkbox" id="openOutputToggle" {{ 'checked' if settings.open_output_after_print == '1' else '' }}>
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="form-grid" style="margin-bottom: 1.25rem;">
+              <div class="field">
+                <label for="estBaseSeconds">Base Warm-up / Gap per Job (seconds)</label>
+                <input type="number" min="0" max="600" step="5" id="estBaseSeconds" value="{{ settings.est_base_seconds | int }}">
+                <span class="hint">Time between jobs (e.g. 30s).</span>
+              </div>
+              <div class="field">
+                <label for="estSecondsPerSheet">Estimated Speed per Sheet (seconds)</label>
+                <input type="number" min="1" max="120" step="1" id="estSecondsPerSheet" value="{{ settings.est_seconds_per_sheet | int }}">
+                <span class="hint">Used for customer queue ETA countdowns.</span>
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary" id="savePrinterBtn">Save Printer Settings</button>
+              <button type="button" class="btn btn-secondary" id="refreshPrintersBtn">Rescan Printers</button>
+            </div>
+
+            <div style="margin-top: 1.3rem; padding: 0.9rem 1rem; border-radius: 12px; background: var(--surface-subtle); border: 1px solid var(--border); font-size: 0.84rem; color: var(--text-muted);">
+              <strong>Silent printing &amp; completion confirmation:</strong>
+              For virtual PDF/XPS printers (such as <em>Microsoft Print to PDF</em>), PrintFlow automatically writes output files to <code>printed_output/</code> with <strong>no Save As dialog</strong>.
+              For physical printers, it uses <strong>SumatraPDF</strong> (if installed) or built-in <strong>QtPdf Direct Print</strong>, and waits until the Windows print spooler confirms the current job is completed before starting the next job in the queue.
+            </div>
+          </div>
+
+          <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Shop Open / Closed (Accepting Orders)</h2>
+                <p class="card-sub">Pause new customer uploads on the QR portal with a custom message (e.g., lunch break).</p>
+              </div>
+              <label class="switch" aria-label="Toggle shop open">
+                <input type="checkbox" id="shopOpenToggle" {{ 'checked' if settings.shop_open == '1' else '' }}>
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr auto; align-items: end;">
+              <div class="field">
+                <label for="shopClosedMessage">Closed Message Shown to Customers</label>
+                <input type="text" id="shopClosedMessage" value="{{ settings.shop_closed_message }}" placeholder="e.g. Closed for lunch — back at 2:00 PM">
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="saveShopStatusBtn">Save Status</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Admin PIN Protection</h2>
+                <p class="card-sub">Protect this admin panel so customers on the same Wi-Fi cannot change settings or view the queue.</p>
+              </div>
+              <span class="badge {{ 'badge-ready' if pin_enabled else 'badge-queued' }}" id="pinStatusBadge">{{ 'PIN Enabled' if pin_enabled else 'No PIN' }}</span>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr auto; align-items: end;">
+              <div class="field">
+                <label for="newAdminPin">Set New PIN (min 4 characters)</label>
+                <input type="password" id="newAdminPin" placeholder="Enter PIN to enable/update" autocomplete="new-password">
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="savePinBtn">Save PIN</button>
+                <button type="button" class="btn btn-danger" id="disablePinBtn">Disable PIN</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANEL 5: HISTORY & STORAGE -->
+        <section class="panel" id="panel-history">
+          <div class="kpi-grid" style="margin-bottom: 1.15rem;">
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Uploaded PDFs</span></div>
+              <div class="kpi-value tabular" id="stUploadsSize">—</div>
+              <div class="hint" id="stUploadsCount">0 files</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Printed Output</span></div>
+              <div class="kpi-value tabular" id="stPrintedSize">—</div>
+              <div class="hint" id="stPrintedCount">0 files</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Total Storage</span></div>
+              <div class="kpi-value tabular kpi-accent-primary" id="stTotalSize">—</div>
+              <div class="hint" id="stJobsSummary">0 active · 0 finished</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Auto-Cleanup</span></div>
+              <div style="display:flex;gap:0.4rem;align-items:center;margin-top:0.3rem;">
+                <input type="number" id="retentionHours" min="0" max="720" step="1" value="{{ settings.retention_hours | int }}" style="max-width:85px;">
+                <span class="hint">hrs</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="saveRetentionBtn">Save</button>
+              </div>
+              <div class="hint">0 = keep forever</div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom: 1.15rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Disk Cleanup</h2>
+                <p class="card-sub">Remove expired drafts, old finished jobs, and orphaned files from disk.</p>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="cleanupOldBtn">Clean Expired Files</button>
+                <button type="button" class="btn btn-danger btn-sm" id="clearFinishedBtn">Clear Completed/Cancelled Jobs</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Print History &amp; Audit Log</h2>
+                <p class="card-sub">Confirmed completions, retries, priority bumps, pauses, and errors.</p>
+              </div>
+              <input type="text" id="historySearch" placeholder="Filter by token or event…" style="max-width: 240px;">
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Token</th>
+                    <th>Event</th>
+                    <th>Printer / Method</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="historyBody">
+                  <tr><td colspan="5" style="text-align:center;color:var(--text-soft);padding:2rem;">Open this tab to load print history…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin PDF Preview Modal -->
+  <div class="modal-backdrop no-print" id="adminPreviewModal" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="adminPreviewTitle">PDF Preview</h3>
+        <div class="btn-row">
+          <a id="adminDownloadPdf" class="btn btn-secondary btn-sm" href="#">Download</a>
+          <button type="button" class="btn btn-primary btn-sm" id="adminPrintPdfBtn">Print</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="adminCloseModalBtn">Close</button>
+        </div>
+      </div>
+      <div style="padding: 0;">
+        <iframe id="adminPreviewFrame" style="width: 100%; height: 74vh; border: 0;" title="Job PDF Preview"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <!-- Printable QR Poster -->
+  <div class="print-poster" id="printPoster">
+    <h1 id="posterShopName">{{ settings.shop_name }}</h1>
+    <p>Scan with your phone camera to upload your PDF &amp; request a printout</p>
+    <img id="posterQrImg" src="" alt="Scan to Print QR Poster">
+    <div class="poster-station" id="posterStation">{{ settings.default_station }}</div>
+    <div class="poster-url" id="posterUrl"></div>
+  </div>
+
+  <!-- Toast notification -->
+  <div class="toast no-print" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    window.PRINTFLOW_CURRENCY = {{ settings.currency | tojson }};
+  </script>
+  <script src="{{ url_for('static', filename='js/admin.js') }}"></script>
+</body>
+</html>

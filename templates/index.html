@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ settings.shop_name }} — Scan to Print</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+</head>
+<body>
+  <div class="container">
+    <section class="hero" style="min-height: 78vh;">
+      <div>
+        <div class="eyebrow">{{ settings.tagline }}</div>
+        <h1>{{ settings.shop_name }}</h1>
+        <p>
+          Scan the QR code with your phone to start a quick 4-step printout:
+          <strong>Name &amp; Number → Upload PDF → Pick Options → Preview &amp; Print</strong>.
+        </p>
+        <div class="hero-actions">
+          <a href="{{ url_for('print_portal') }}" class="btn btn-primary">
+            Start Print Request →
+          </a>
+        </div>
+        <div style="margin-top: 2.2rem; font-size: 0.85rem; color: var(--text-soft);">
+          Shop operator? <a href="{{ url_for('admin_dashboard') }}" style="color: var(--primary); font-weight: 700; text-decoration: underline;">Open Admin Panel</a>
+        </div>
+      </div>
+
+      <div class="qr-hero-card">
+        <div class="qr-frame">
+          <img src="{{ url_for('api_qr', url=default_qr_url, size=10) }}" alt="Scan to open print portal">
+        </div>
+        <div class="qr-caption">Scan to Print</div>
+        <div class="qr-url">{{ default_qr_url }}</div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

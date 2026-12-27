@@ -1,0 +1,240 @@
+{% extends "base.html" %}
+{% block title %}Submit Print Job — {{ settings.shop_name }}{% endblock %}
+
+{% block content %}
+<div class="container">
+  <div class="page-header">
+    <div>
+      <h1>Print Request Portal</h1>
+      <p>Fill in your details, upload your PDF, customize print settings, preview, and apply for print.</p>
+    </div>
+    <div class="station-pill">
+      <span class="dot"></span>
+      <span>Station: {{ station }}</span>
+    </div>
+  </div>
+
+  <div id="formAlert" class="alert alert-error" role="alert"></div>
+
+  <form id="printForm" class="print-layout" novalidate>
+    <input type="hidden" name="station" id="stationInput" value="{{ station }}">
+
+    <!-- LEFT COLUMN: Form -->
+    <div>
+      <!-- 1. Customer Details -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title"><span class="step-badge">1</span> Your Details</h2>
+        </div>
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="customerName">Full Name <span class="req">*</span></label>
+            <input type="text" id="customerName" name="customer_name" placeholder="e.g. Aarav Sharma" required autocomplete="name">
+          </div>
+          <div class="form-group">
+            <label for="customerPhone">Phone Number</label>
+            <input type="tel" id="customerPhone" name="customer_phone" placeholder="e.g. +91 98765 43210" autocomplete="tel">
+          </div>
+          <div class="form-group">
+            <label for="customerEmail">Email (Optional)</label>
+            <input type="email" id="customerEmail" name="customer_email" placeholder="you@example.com" autocomplete="email">
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Upload PDF -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title"><span class="step-badge">2</span> Upload PDF Document</h2>
+          <span class="hint">Max 50 MB · .pdf only</span>
+        </div>
+
+        <input type="file" id="pdfInput" name="file" accept="application/pdf,.pdf" hidden>
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Upload PDF file">
+          <div class="dropzone-icon">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </div>
+          <strong>Click to choose a PDF or drag &amp; drop here</strong>
+          <span class="hint">We automatically detect page count for instant preview and pricing.</span>
+        </div>
+
+        <div class="file-selected" id="fileSelected" hidden>
+          <div class="file-meta">
+            <div class="file-name" id="selectedFileName">document.pdf</div>
+            <div class="file-sub" id="selectedFileMeta">Detecting pages…</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="removeFileBtn">Change</button>
+        </div>
+      </section>
+
+      <!-- 3. Print Configuration -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title"><span class="step-badge">3</span> Print Configuration</h2>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group full">
+            <label>Color Mode</label>
+            <div class="option-grid" data-target="colorMode">
+              <button type="button" class="seg-btn active" data-value="bw">
+                Black &amp; White
+                <span class="seg-sub">{{ settings.currency }}{{ "%.2f"|format(settings.bw_single_rate) }}/page · {{ settings.currency }}{{ "%.2f"|format(settings.bw_duplex_rate) }} duplex</span>
+              </button>
+              <button type="button" class="seg-btn" data-value="color">
+                Full Color
+                <span class="seg-sub">{{ settings.currency }}{{ "%.2f"|format(settings.color_single_rate) }}/page · {{ settings.currency }}{{ "%.2f"|format(settings.color_duplex_rate) }} duplex</span>
+              </button>
+            </div>
+            <input type="hidden" name="color_mode" id="colorMode" value="bw">
+          </div>
+
+          <div class="form-group">
+            <label for="copiesInput">Number of Copies</label>
+            <div class="stepper">
+              <button type="button" id="copiesMinus" aria-label="Decrease copies">−</button>
+              <input type="number" id="copiesInput" name="copies" value="1" min="1" max="200">
+              <button type="button" id="copiesPlus" aria-label="Increase copies">+</button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="paperSize">Paper Size</label>
+            <select id="paperSize" name="paper_size">
+              <option value="A4" selected>A4 (210 × 297 mm)</option>
+              <option value="A3">A3 (297 × 420 mm) — {{ settings.a3_multiplier }}× rate</option>
+              <option value="Letter">Letter (8.5 × 11 in)</option>
+              <option value="Legal">Legal (8.5 × 14 in)</option>
+            </select>
+          </div>
+
+          <div class="form-group full">
+            <label>Print Sides</label>
+            <div class="option-grid three" data-target="sidesInput">
+              <button type="button" class="seg-btn active" data-value="single">Single-sided</button>
+              <button type="button" class="seg-btn" data-value="duplex-long">Double (Long Edge)</button>
+              <button type="button" class="seg-btn" data-value="duplex-short">Double (Short Edge)</button>
+            </div>
+            <input type="hidden" name="sides" id="sidesInput" value="single">
+          </div>
+
+          <div class="form-group">
+            <label>Orientation</label>
+            <div class="option-grid" data-target="orientationInput">
+              <button type="button" class="seg-btn active" data-value="portrait">Portrait</button>
+              <button type="button" class="seg-btn" data-value="landscape">Landscape</button>
+            </div>
+            <input type="hidden" name="orientation" id="orientationInput" value="portrait">
+          </div>
+
+          <div class="form-group">
+            <label for="finishingSelect">Finishing / Binding</label>
+            <select id="finishingSelect" name="finishing">
+              <option value="none" selected>None (Loose sheets)</option>
+              <option value="stapled">Stapled (+{{ settings.currency }}{{ "%.2f"|format(settings.staple_fee) }}/copy)</option>
+              <option value="spiral">Spiral Binding (+{{ settings.currency }}{{ "%.2f"|format(settings.spiral_binding_fee) }}/copy)</option>
+            </select>
+          </div>
+
+          <div class="form-group full">
+            <label for="pageRangeInput">Page Range</label>
+            <input type="text" id="pageRangeInput" name="page_range" value="all" placeholder="all or e.g. 1-3, 5">
+            <span class="hint" id="pageRangeHint">Enter "all" or specific pages like 1-3, 5.</span>
+          </div>
+
+          <div class="form-group full">
+            <label for="notesInput">Special Instructions (Optional)</label>
+            <textarea id="notesInput" name="notes" placeholder="e.g. Print cover page on thicker sheet, Urgent pickup…"></textarea>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- RIGHT COLUMN: Live Preview & Summary -->
+    <aside class="sticky-col">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Live PDF Preview</h2>
+          <a id="openPreviewTab" href="#" target="_blank" class="btn btn-secondary btn-sm" hidden>Open Full</a>
+        </div>
+
+        <div class="preview-box" id="previewBox">
+          <div class="preview-empty" id="previewEmpty">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+            </svg>
+            <div>Upload a PDF to see a live preview here.</div>
+          </div>
+          <iframe id="previewFrame" class="preview-frame" title="PDF Preview" hidden></iframe>
+        </div>
+
+        <div class="summary-list">
+          <div class="summary-row"><span>Document Pages</span><span id="sumTotalPages" class="tabular">—</span></div>
+          <div class="summary-row"><span>Selected Pages</span><span id="sumSelectedPages" class="tabular">—</span></div>
+          <div class="summary-row"><span>Copies</span><span id="sumCopies" class="tabular">1</span></div>
+          <div class="summary-row"><span>Mode &amp; Sides</span><span id="sumMode">B&amp;W · Single-sided</span></div>
+          <div class="summary-row"><span>Paper</span><span id="sumPaper">A4 · Portrait</span></div>
+          <div class="summary-row"><span>Total Sheets</span><span id="sumSheets" class="tabular">—</span></div>
+          <div class="summary-row"><span>Finishing</span><span id="sumFinishing">None</span></div>
+        </div>
+
+        <div class="summary-total">
+          <span>Estimated Total</span>
+          <span class="amount tabular" id="sumTotal">{{ settings.currency }}0.00</span>
+        </div>
+
+        <div class="btn-row" style="margin-top: 1.15rem; flex-direction: column;">
+          <button type="button" id="previewModalBtn" class="btn btn-secondary btn-lg">
+            Preview Order Before Print
+          </button>
+          <button type="submit" id="applyPrintBtn" class="btn btn-primary btn-lg">
+            Apply for Print
+          </button>
+        </div>
+      </div>
+    </aside>
+  </form>
+</div>
+
+<!-- Preview & Confirm Modal -->
+<div class="modal-backdrop" id="previewModal" role="dialog" aria-modal="true" aria-labelledby="previewModalTitle">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 id="previewModalTitle">Confirm Your Print Preview</h3>
+      <button type="button" class="btn btn-secondary btn-sm" id="closeModalBtn">Close</button>
+    </div>
+    <div class="modal-body">
+      <div class="modal-grid">
+        <div class="preview-box" style="height: 430px;">
+          <iframe id="modalPreviewFrame" class="preview-frame" title="Order PDF Preview"></iframe>
+        </div>
+        <div>
+          <h4 style="margin: 0 0 0.65rem;">Order Details</h4>
+          <div class="summary-list" style="margin-top: 0; padding-top: 0; border-top: 0;" id="modalSummaryDetails"></div>
+          <div class="summary-total">
+            <span>Estimated Total</span>
+            <span class="amount tabular" id="modalTotal">{{ settings.currency }}0.00</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" id="editOrderBtn">Edit Options</button>
+      <button type="button" class="btn btn-primary" id="confirmSubmitBtn">Confirm &amp; Apply for Print</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  window.PRINTFLOW_SETTINGS = {{ settings | tojson }};
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/print.js') }}"></script>
+{% endblock %}

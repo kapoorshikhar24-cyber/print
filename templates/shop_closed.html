@@ -1,0 +1,25 @@
+{% extends "user_base.html" %}
+{% set step = 0 %}
+{% block title %}Temporarily Closed — {{ settings.shop_name }}{% endblock %}
+
+{% block content %}
+<div class="ticket-center" style="padding: 2.2rem 1rem;">
+  <div style="width: 64px; height: 64px; margin: 0 auto 1rem; border-radius: 50%; background: #fffbeb; border: 2px solid #fde68a; color: #b45309; display: flex; align-items: center; justify-content: center;">
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"></circle>
+      <polyline points="12 6 12 12 16 14"></polyline>
+    </svg>
+  </div>
+  <h1 class="step-title" style="margin-bottom: 0.45rem;">Currently Closed</h1>
+  <p class="step-sub" style="max-width: 320px; margin: 0 auto 1.25rem; font-size: 0.98rem; line-height: 1.55;">
+    {{ settings.shop_closed_message or 'We are currently not accepting print orders. Please check back shortly.' }}
+  </p>
+  <span class="status-pill status-queued">{{ station }}</span>
+</div>
+{% endblock %}
+
+{% block bottom_bar %}
+<div class="bottom-bar">
+  <button type="button" class="btn-u btn-u-primary" style="width: 100%;" onclick="window.location.reload()">Check Again</button>
+</div>
+{% endblock %}

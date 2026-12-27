@@ -1,0 +1,83 @@
+{% extends "user_base.html" %}
+{% block title %}Your Details — {{ settings.shop_name }}{% endblock %}
+
+{% block content %}
+<div class="step-kicker">Step 1 of 4</div>
+<h1 class="step-title">Who is printing?</h1>
+<p class="step-sub">Enter your name and mobile number so we can call you when your printout is ready.</p>
+
+<div class="alert-box" id="alertBox" role="alert"></div>
+
+<form id="step1Form" novalidate>
+  <div class="field">
+    <label for="userName">Your Name</label>
+    <input type="text" id="userName" placeholder="Enter your full name" autocomplete="name" required autofocus>
+  </div>
+
+  <div class="field">
+    <label for="userPhone">Mobile Number</label>
+    <input type="tel" id="userPhone" placeholder="e.g. 98765 43210" autocomplete="tel" inputmode="tel" required>
+    <div class="field-hint">Used only to identify your order at the counter.</div>
+  </div>
+</form>
+{% endblock %}
+
+{% block bottom_bar %}
+<div class="bottom-bar">
+  <button type="button" class="btn-u btn-u-primary" id="nextBtn">Next →</button>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const STORAGE_KEY = 'printflow_user_wizard';
+  const station = {{ station | tojson }};
+  const nameEl = document.getElementById('userName');
+  const phoneEl = document.getElementById('userPhone');
+  const alertBox = document.getElementById('alertBox');
+  const nextBtn = document.getElementById('nextBtn');
+
+  function loadState() {
+    try { return JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}'); }
+    catch (_e) { return {}; }
+  }
+  function saveState(patch) {
+    const next = Object.assign(loadState(), patch, { station });
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    return next;
+  }
+
+  const saved = loadState();
+  if (saved.customer_name) nameEl.value = saved.customer_name;
+  if (saved.customer_phone) phoneEl.value = saved.customer_phone;
+
+  function showErr(msg) {
+    alertBox.textContent = msg;
+    alertBox.classList.add('show');
+  }
+
+  function goNext() {
+    alertBox.classList.remove('show');
+    const name = nameEl.value.trim();
+    const phone = phoneEl.value.trim();
+    if (!name) {
+      showErr('Please enter your name.');
+      nameEl.focus();
+      return;
+    }
+    if (!phone || phone.replace(/\D/g, '').length < 6) {
+      showErr('Please enter a valid mobile number.');
+      phoneEl.focus();
+      return;
+    }
+    saveState({ customer_name: name, customer_phone: phone });
+    window.location.href = `/print/upload?station=${encodeURIComponent(station)}`;
+  }
+
+  nextBtn.addEventListener('click', goNext);
+  document.getElementById('step1Form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    goNext();
+  });
+</script>
+{% endblock %}

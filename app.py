@@ -1,0 +1,2601 @@
+from __future__ import annotations
+
+import io
+import logging
+import math
+import os
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+from pathlib import Path
+from typing import Any
+
+from flask import (
+    Flask,
+    abort,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+import qrcode
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
+
+try:
+    from PIL import Image, ImageOps
+except ImportError:  # pragma: no cover
+    Image = None
+    ImageOps = None
+
+try:
+    from pypdf import PdfReader, PdfWriter
+except ImportError:  # pragma: no cover
+    PdfReader = None
+    PdfWriter = None
+
+try:
+    import win32api
+    import win32print
+except ImportError:  # pragma: no cover
+    win32api = None
+    win32print = None
+
+BASE_DIR = Path(__file__).resolve().parent
+UPLOAD_DIR = BASE_DIR / "uploads"
+PRINTED_DIR = BASE_DIR / "printed_output"
+DB_PATH = BASE_DIR / "printflow.db"
+
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+PRINTED_DIR.mkdir(parents=True, exist_ok=True)
+
+ALLOWED_EXTENSIONS = {"pdf"}
+ALLOWED_EXTENSIONS = {"pdf", "jpg", "jpeg", "png", "webp"}
+IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
+VALID_STATUSES = ("queued", "printing", "ready", "completed", "cancelled")
+VALID_COLOR_MODES = ("bw", "color")
+VALID_SIDES = ("single", "duplex-long", "duplex-short")
+VALID_PAPER_SIZES = ("A4", "A3", "Letter", "Legal")
+VALID_ORIENTATIONS = ("portrait", "landscape")
+VALID_FINISHING = ("none", "stapled", "spiral")
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "shop_name": "PrintFlow Express",
+    "tagline": "Scan · Upload · Preview · Print",
+    "currency": "₹",
+    "bw_single_rate": 2.0,
+    "bw_duplex_rate": 3.0,
+    "color_single_rate": 10.0,
+    "color_duplex_rate": 16.0,
+    "staple_fee": 5.0,
+    "spiral_binding_fee": 40.0,
+    "a3_multiplier": 2.0,
+    "default_station": "Counter 1",
+    "selected_printer": "",
+    "auto_print": "1",
+    "open_output_after_print": "1",
+    "print_mode": "server",
+    "agent_key": "",
+    "agent_name": "",
+    "agent_last_seen": "",
+    "queue_paused": "0",
+    "shop_open": "1",
+    "shop_closed_message": "We are currently closed. Please check back shortly.",
+    "admin_username": "admin",
+    "admin_pin_hash": "",
+    "retention_hours": 24.0,
+    "est_base_seconds": 30.0,
+    "est_seconds_per_sheet": 15.0,
+}
+
+logger = logging.getLogger("printflow")
+if not logger.handlers:
+    logging.basicConfig(level=logging.INFO, format="[printflow] %(levelname)s: %(message)s")
+
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB max PDF
+app.config["SECRET_KEY"] = os.environ.get("PRINTFLOW_SECRET", secrets.token_hex(24))
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=8)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+
+# ---------------------------------------------------------------------------
+# Database helpers
+# ---------------------------------------------------------------------------
+
+def get_db() -> sqlite3.Connection:
+    if "db" not in g:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        g.db = conn
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(_exc: BaseException | None) -> None:
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def init_db() -> None:
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS print_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token TEXT UNIQUE NOT NULL,
+            customer_name TEXT NOT NULL,
+            customer_phone TEXT NOT NULL DEFAULT '',
+            customer_email TEXT NOT NULL DEFAULT '',
+            station TEXT NOT NULL DEFAULT 'Counter 1',
+            notes TEXT NOT NULL DEFAULT '',
+            original_filename TEXT NOT NULL,
+            stored_filename TEXT NOT NULL,
+            file_size INTEGER NOT NULL,
+            total_pages INTEGER NOT NULL,
+            selected_pages INTEGER NOT NULL,
+            page_range TEXT NOT NULL DEFAULT 'all',
+            copies INTEGER NOT NULL DEFAULT 1,
+            color_mode TEXT NOT NULL DEFAULT 'bw',
+            sides TEXT NOT NULL DEFAULT 'single',
+            paper_size TEXT NOT NULL DEFAULT 'A4',
+            orientation TEXT NOT NULL DEFAULT 'portrait',
+            finishing TEXT NOT NULL DEFAULT 'none',
+            estimated_cost REAL NOT NULL DEFAULT 0.0,
+            status TEXT NOT NULL DEFAULT 'queued',
+            print_method TEXT NOT NULL DEFAULT '',
+            printed_to TEXT NOT NULL DEFAULT '',
+            print_error TEXT NOT NULL DEFAULT '',
+            output_file TEXT NOT NULL DEFAULT '',
+            priority INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    existing_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(print_jobs)").fetchall()
+    }
+    for col_name, col_def in (
+        ("print_method", "TEXT NOT NULL DEFAULT ''"),
+        ("printed_to", "TEXT NOT NULL DEFAULT ''"),
+        ("print_error", "TEXT NOT NULL DEFAULT ''"),
+        ("output_file", "TEXT NOT NULL DEFAULT ''"),
+        ("priority", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE print_jobs ADD COLUMN {col_name} {col_def}")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS print_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token TEXT NOT NULL,
+            event TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            printer TEXT NOT NULL DEFAULT '',
+            method TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS drafts (
+            id TEXT PRIMARY KEY,
+            station TEXT NOT NULL DEFAULT 'Counter 1',
+            original_filename TEXT NOT NULL,
+            stored_filename TEXT NOT NULL,
+            file_size INTEGER NOT NULL,
+            total_pages INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    for k, v in DEFAULT_SETTINGS.items():
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+            (k, str(v)),
+        )
+    conn.commit()
+    conn.close()
+
+
+def get_settings() -> dict[str, Any]:
+    db = get_db()
+    rows = db.execute("SELECT key, value FROM settings").fetchall()
+    data = dict(DEFAULT_SETTINGS)
+    numeric_keys = {
+        "bw_single_rate",
+        "bw_duplex_rate",
+        "color_single_rate",
+        "color_duplex_rate",
+        "staple_fee",
+        "spiral_binding_fee",
+        "a3_multiplier",
+        "retention_hours",
+        "est_base_seconds",
+        "est_seconds_per_sheet",
+    }
+    for row in rows:
+        k, v = row["key"], row["value"]
+        if k in numeric_keys:
+            try:
+                data[k] = float(v)
+            except ValueError:
+                pass
+        else:
+            data[k] = v
+    return data
+
+
+# ---------------------------------------------------------------------------
+# PDF, pricing, and network utilities
+# ---------------------------------------------------------------------------
+
+def allowed_file(filename: str) -> bool:
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def is_image_file(filename: str) -> bool:
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in IMAGE_EXTENSIONS
+
+
+def convert_image_to_pdf(image_stream: io.BytesIO | Any, dest_pdf: Path) -> None:
+    """Convert an uploaded JPG/PNG/WEBP image into a clean single-page PDF."""
+    if Image is None:
+        raise ValueError("Image support requires Pillow to be installed.")
+    img = Image.open(image_stream)
+    if ImageOps is not None:
+        img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        rgba = img.convert("RGBA")
+        bg.paste(rgba, mask=rgba.split()[3])
+        rgb = bg
+    else:
+        rgb = img.convert("RGB")
+    rgb.save(dest_pdf, "PDF", resolution=150.0)
+
+
+def save_uploaded_as_pdf(file_storage: Any, dest_pdf: Path) -> tuple[str, int, int]:
+    """Validate and save an uploaded PDF or image as a PDF on disk.
+
+    Returns (original_filename, file_size, total_pages).
+    """
+    raw_name = file_storage.filename or "document.pdf"
+    safe_name = secure_filename(raw_name) or "document.pdf"
+    if is_image_file(raw_name):
+        try:
+            convert_image_to_pdf(file_storage.stream, dest_pdf)
+        except Exception as exc:
+            dest_pdf.unlink(missing_ok=True)
+            raise ValueError(f"Could not convert image to PDF: {exc}")
+        stem = safe_name.rsplit(".", 1)[0] if "." in safe_name else safe_name
+        return f"{stem}.pdf", dest_pdf.stat().st_size, 1
+
+    header = file_storage.read(5)
+    file_storage.seek(0)
+    if header != b"%PDF-":
+        raise ValueError("Invalid PDF file. Please upload a valid PDF or image (JPG/PNG/WEBP).")
+    file_storage.save(dest_pdf)
+    return safe_name, dest_pdf.stat().st_size, detect_pdf_pages(dest_pdf)
+
+
+def log_print_event(
+    conn: sqlite3.Connection,
+    token: str,
+    event: str,
+    detail: str = "",
+    printer: str = "",
+    method: str = "",
+) -> None:
+    """Append an audit entry to print_logs."""
+    try:
+        conn.execute(
+            """
+            INSERT INTO print_logs (token, event, detail, printer, method, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                token,
+                event,
+                detail[:300],
+                printer[:120],
+                method[:80],
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+    except Exception:
+        logger.debug("Could not write print log for %s", token)
+
+
+# Simple in-memory login rate limiter (5 failed attempts -> 60s lockout per IP)
+_login_attempts: dict[str, list[float]] = {}
+_LOGIN_MAX_ATTEMPTS = 5
+_LOGIN_LOCKOUT_SECONDS = 60.0
+
+
+def _check_login_locked(ip: str) -> int:
+    now = time.monotonic()
+    recent = [t for t in _login_attempts.get(ip, []) if now - t < _LOGIN_LOCKOUT_SECONDS]
+    _login_attempts[ip] = recent
+    if len(recent) >= _LOGIN_MAX_ATTEMPTS:
+        return max(1, int(_LOGIN_LOCKOUT_SECONDS - (now - recent[0])))
+    return 0
+
+
+def _record_login_failure(ip: str) -> None:
+    _login_attempts.setdefault(ip, []).append(time.monotonic())
+
+
+def _clear_login_failures(ip: str) -> None:
+    _login_attempts.pop(ip, None)
+
+
+def is_admin_pin_enabled(settings: dict[str, Any] | None = None) -> bool:
+    if settings is None:
+        settings = get_settings()
+    return bool(str(settings.get("admin_pin_hash") or "").strip())
+
+
+def is_admin_authed() -> bool:
+    # Fail closed: admin panel ALWAYS requires an authenticated session.
+    return is_admin_pin_enabled() and session.get("admin_authed") is True
+
+
+def require_admin(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if is_admin_authed():
+            return fn(*args, **kwargs)
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Admin login required."}), 401
+        return redirect(url_for("admin_login"))
+
+    return wrapper
+
+
+def _dir_stats(folder: Path) -> dict[str, Any]:
+    count = 0
+    total_bytes = 0
+    if folder.exists():
+        for p in folder.iterdir():
+            if p.is_file():
+                count += 1
+                try:
+                    total_bytes += p.stat().st_size
+                except OSError:
+                    pass
+    return {"files": count, "bytes": total_bytes}
+
+
+def get_storage_stats(db: sqlite3.Connection, settings: dict[str, Any]) -> dict[str, Any]:
+    uploads = _dir_stats(UPLOAD_DIR)
+    printed = _dir_stats(PRINTED_DIR)
+    db_bytes = DB_PATH.stat().st_size if DB_PATH.exists() else 0
+    active_jobs = db.execute("SELECT COUNT(*) FROM print_jobs WHERE status IN ('queued', 'printing')").fetchone()[0]
+    finished_jobs = db.execute("SELECT COUNT(*) FROM print_jobs WHERE status IN ('ready', 'completed', 'cancelled')").fetchone()[0]
+    drafts_count = db.execute("SELECT COUNT(*) FROM drafts").fetchone()[0]
+    return {
+        "uploads": uploads,
+        "printed_output": printed,
+        "db_bytes": db_bytes,
+        "total_bytes": uploads["bytes"] + printed["bytes"] + db_bytes,
+        "active_jobs": active_jobs,
+        "finished_jobs": finished_jobs,
+        "drafts": drafts_count,
+        "retention_hours": float(settings.get("retention_hours", 24.0)),
+    }
+
+
+def cleanup_old_files(
+    max_age_hours: float | None = None,
+    clear_finished: bool = False,
+) -> dict[str, Any]:
+    """Delete expired drafts, old finished jobs, and orphaned files."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    removed_jobs = 0
+    removed_drafts = 0
+    removed_files = 0
+    freed_bytes = 0
+
+    def _rm_file(path: Path) -> None:
+        nonlocal removed_files, freed_bytes
+        try:
+            if path.exists() and path.is_file():
+                sz = path.stat().st_size
+                path.unlink(missing_ok=True)
+                removed_files += 1
+                freed_bytes += sz
+        except OSError:
+            pass
+
+    try:
+        now = datetime.now(timezone.utc)
+        if max_age_hours is None:
+            row = conn.execute("SELECT value FROM settings WHERE key = 'retention_hours'").fetchone()
+            try:
+                max_age_hours = float(row["value"]) if row else 24.0
+            except (TypeError, ValueError):
+                max_age_hours = 24.0
+
+        # 1. Expired drafts (> 2 hours old)
+        draft_cutoff = (now - timedelta(hours=2)).isoformat()
+        old_drafts = conn.execute("SELECT * FROM drafts WHERE created_at < ?", (draft_cutoff,)).fetchall()
+        for d in old_drafts:
+            _rm_file((UPLOAD_DIR / d["stored_filename"]).resolve())
+            conn.execute("DELETE FROM drafts WHERE id = ?", (d["id"],))
+            removed_drafts += 1
+
+        # 2. Old finished jobs or explicit clear_finished
+        jobs_to_delete: list[sqlite3.Row] = []
+        if clear_finished:
+            jobs_to_delete = conn.execute(
+                "SELECT * FROM print_jobs WHERE status IN ('completed', 'cancelled')"
+            ).fetchall()
+        elif max_age_hours > 0:
+            cutoff = (now - timedelta(hours=max_age_hours)).isoformat()
+            jobs_to_delete = conn.execute(
+                "SELECT * FROM print_jobs WHERE status IN ('ready', 'completed', 'cancelled') AND updated_at < ?",
+                (cutoff,),
+            ).fetchall()
+
+        for j in jobs_to_delete:
+            _rm_file((UPLOAD_DIR / j["stored_filename"]).resolve())
+            if j["output_file"]:
+                out_p = Path(j["output_file"]).resolve()
+                if out_p.parent == PRINTED_DIR.resolve():
+                    _rm_file(out_p)
+            conn.execute("DELETE FROM print_jobs WHERE id = ?", (j["id"],))
+            removed_jobs += 1
+
+        conn.commit()
+
+        # 3. Orphaned files in uploads/ and printed_output/
+        live_uploads = {
+            r[0] for r in conn.execute("SELECT stored_filename FROM print_jobs").fetchall()
+        } | {
+            r[0] for r in conn.execute("SELECT stored_filename FROM drafts").fetchall()
+        }
+        for p in UPLOAD_DIR.iterdir():
+            if p.is_file() and p.name not in live_uploads:
+                age_sec = time.time() - p.stat().st_mtime
+                if age_sec > 300:  # Leave fresh temp files alone
+                    _rm_file(p)
+
+        live_outputs = {
+            Path(r[0]).name
+            for r in conn.execute("SELECT output_file FROM print_jobs WHERE output_file != ''").fetchall()
+        }
+        for p in PRINTED_DIR.iterdir():
+            if p.is_file() and p.name not in live_outputs:
+                _rm_file(p)
+
+        if removed_jobs or removed_drafts or removed_files:
+            log_print_event(
+                conn,
+                "SYSTEM",
+                "cleanup",
+                f"Removed {removed_jobs} job(s), {removed_drafts} draft(s), {removed_files} file(s) ({round(freed_bytes / 1024, 1)} KB freed)",
+            )
+            conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "removed_jobs": removed_jobs,
+        "removed_drafts": removed_drafts,
+        "removed_files": removed_files,
+        "freed_bytes": freed_bytes,
+    }
+
+
+def detect_pdf_pages(file_path: Path) -> int:
+    if PdfReader is None:
+        return 1
+    try:
+        reader = PdfReader(str(file_path))
+        if reader.is_encrypted:
+            return 1
+        return max(1, len(reader.pages))
+    except Exception:
+        return 1
+
+
+def parse_page_range(range_str: str, total_pages: int) -> tuple[str, int]:
+    """Parse a page range string like '1-3, 5' and return (normalized_str, page_count)."""
+    cleaned = (range_str or "").strip().lower()
+    if not cleaned or cleaned == "all":
+        return "all", total_pages
+
+    pages: set[int] = set()
+    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    if not parts:
+        raise ValueError("Invalid page range format.")
+
+    for part in parts:
+        m_single = re.fullmatch(r"(\d+)", part)
+        m_range = re.fullmatch(r"(\d+)\s*-\s*(\d+)", part)
+        if m_single:
+            p = int(m_single.group(1))
+            if p < 1 or p > total_pages:
+                raise ValueError(f"Page {p} is out of range (1–{total_pages}).")
+            pages.add(p)
+        elif m_range:
+            start, end = int(m_range.group(1)), int(m_range.group(2))
+            if start < 1 or end < 1 or start > end or end > total_pages:
+                raise ValueError(f"Range '{part}' is out of bounds (1–{total_pages}).")
+            pages.update(range(start, end + 1))
+        else:
+            raise ValueError(f"Invalid page token '{part}'. Use formats like '1-3, 5'.")
+
+    if not pages:
+        raise ValueError("No valid pages selected.")
+    return cleaned, len(pages)
+
+
+def calculate_cost(
+    selected_pages: int,
+    copies: int,
+    color_mode: str,
+    sides: str,
+    paper_size: str,
+    finishing: str,
+    settings: dict[str, Any],
+) -> dict[str, float]:
+    size_mult = float(settings["a3_multiplier"]) if paper_size == "A3" else 1.0
+    is_duplex = sides in ("duplex-long", "duplex-short")
+
+    if color_mode == "color":
+        sheet_rate = float(settings["color_duplex_rate" if is_duplex else "color_single_rate"])
+    else:
+        sheet_rate = float(settings["bw_duplex_rate" if is_duplex else "bw_single_rate"])
+
+    if is_duplex:
+        full_pairs = selected_pages // 2
+        remainder = selected_pages % 2
+        single_rate = float(settings["color_single_rate" if color_mode == "color" else "bw_single_rate"])
+        per_copy_print = (full_pairs * sheet_rate + remainder * single_rate) * size_mult
+        sheets_per_copy = math.ceil(selected_pages / 2)
+    else:
+        per_copy_print = selected_pages * sheet_rate * size_mult
+        sheets_per_copy = selected_pages
+
+    finishing_fee = 0.0
+    if finishing == "stapled":
+        finishing_fee = float(settings["staple_fee"]) * copies
+    elif finishing == "spiral":
+        finishing_fee = float(settings["spiral_binding_fee"]) * copies
+
+    print_subtotal = round(per_copy_print * copies, 2)
+    total = round(print_subtotal + finishing_fee, 2)
+    return {
+        "sheets_per_copy": sheets_per_copy,
+        "total_sheets": sheets_per_copy * copies,
+        "print_subtotal": print_subtotal,
+        "finishing_fee": round(finishing_fee, 2),
+        "total": total,
+    }
+
+
+def generate_token(db: sqlite3.Connection) -> str:
+    for _ in range(20):
+        num = secrets.randbelow(9000) + 1000
+        token = f"PQ-{num}"
+        exists = db.execute("SELECT 1 FROM print_jobs WHERE token = ?", (token,)).fetchone()
+        if not exists:
+            return token
+    return f"PQ-{uuid.uuid4().hex[:6].upper()}"
+
+
+def get_lan_ip() -> str:
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(0.5)
+        sock.connect(("8.8.8.8", 80))
+        ip = sock.getsockname()[0]
+        sock.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
+def has_qt_pdf_printer() -> bool:
+    try:
+        import importlib.util
+        return (
+            (BASE_DIR / "qt_print.py").is_file()
+            and importlib.util.find_spec("PySide6") is not None
+        )
+    except Exception:
+        return False
+
+
+def get_printer_health(printer_name: str = "") -> dict[str, Any]:
+    """Query live Windows print spooler status for the selected/default printer."""
+    target = (printer_name or "").strip()
+    if win32print is not None:
+        try:
+            if not target:
+                target = win32print.GetDefaultPrinter()
+        except Exception:
+            target = ""
+        if not target:
+            return {"ok": False, "state": "offline", "label": "No printer found", "printer": "", "jobs_in_spooler": 0}
+        handle = None
+        try:
+            handle = win32print.OpenPrinter(target)
+            info = win32print.GetPrinter(handle, 2)
+            status_bits = int(info.get("Status", 0) or 0)
+            attrs = int(info.get("Attributes", 0) or 0)
+            jobs_count = int(info.get("cJobs", 0) or 0)
+            is_work_offline = bool(attrs & getattr(win32print, "PRINTER_ATTRIBUTE_WORK_OFFLINE", 0x00000400))
+
+            if status_bits & getattr(win32print, "PRINTER_STATUS_PAPER_OUT", 0x00000010):
+                state, label = "error", "Paper Out"
+            elif status_bits & getattr(win32print, "PRINTER_STATUS_PAPER_JAM", 0x00000008):
+                state, label = "error", "Paper Jam"
+            elif status_bits & getattr(win32print, "PRINTER_STATUS_DOOR_OPEN", 0x00400000):
+                state, label = "error", "Door Open"
+            elif status_bits & getattr(win32print, "PRINTER_STATUS_ERROR", 0x00000002):
+                state, label = "error", "Printer Error"
+            elif status_bits & getattr(win32print, "PRINTER_STATUS_NO_TONER", 0x00040000):
+                state, label = "error", "No Toner / Ink"
+            elif status_bits & getattr(win32print, "PRINTER_STATUS_OFFLINE", 0x00000080) or is_work_offline:
+                state, label = "offline", "Offline"
+            elif status_bits & getattr(win32print, "PRINTER_STATUS_PAUSED", 0x00000001):
+                state, label = "warning", "Paused"
+            elif status_bits & getattr(win32print, "PRINTER_STATUS_PRINTING", 0x00000400) or jobs_count > 0:
+                state, label = "busy", f"Printing ({jobs_count} in spooler)"
+            elif status_bits & getattr(win32print, "PRINTER_STATUS_TONER_LOW", 0x00020000):
+                state, label = "warning", "Toner Low"
+            else:
+                state, label = "online", "Online · Ready"
+            return {
+                "ok": state in ("online", "busy", "warning"),
+                "state": state,
+                "label": label,
+                "printer": target,
+                "jobs_in_spooler": jobs_count,
+                "status_code": status_bits,
+            }
+        except Exception as exc:
+            return {"ok": False, "state": "offline", "label": f"Unavailable ({exc})"[:60], "printer": target, "jobs_in_spooler": 0}
+        finally:
+            if handle is not None:
+                try:
+                    win32print.ClosePrinter(handle)
+                except Exception:
+                    pass
+    return {"ok": True, "state": "online", "label": "Ready (non-Windows)", "printer": target or "Default", "jobs_in_spooler": 0}
+
+
+def list_system_printers() -> dict[str, Any]:
+    """Return installed printers and the current default printer."""
+    default_printer = ""
+    printers: list[str] = []
+
+    if win32print is not None:
+        try:
+            default_printer = win32print.GetDefaultPrinter()
+        except Exception:
+            default_printer = ""
+        try:
+            flags = win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS
+            printers = sorted({p[2] for p in win32print.EnumPrinters(flags) if p and len(p) > 2})
+        except Exception:
+            printers = []
+    elif shutil.which("lpstat"):
+        try:
+            out = subprocess.check_output(["lpstat", "-a"], text=True, timeout=3)
+            printers = [line.split()[0] for line in out.splitlines() if line.strip()]
+            d_out = subprocess.check_output(["lpstat", "-d"], text=True, timeout=3)
+            if ":" in d_out:
+                default_printer = d_out.split(":", 1)[1].strip()
+        except Exception:
+            pass
+
+    return {
+        "default_printer": default_printer,
+        "printers": printers,
+        "platform": sys.platform,
+        "sumatra_installed": find_sumatra_pdf() is not None,
+        "qt_pdf_available": has_qt_pdf_printer(),
+    }
+
+
+def find_sumatra_pdf() -> str | None:
+    """Locate SumatraPDF executable on Windows for silent CLI printing."""
+    if sys.platform != "win32":
+        return None
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    candidates = [
+        shutil.which("SumatraPDF.exe"),
+        str(Path(local_app) / "SumatraPDF" / "SumatraPDF.exe") if local_app else None,
+        r"C:\Program Files\SumatraPDF\SumatraPDF.exe",
+        r"C:\Program Files (x86)\SumatraPDF\SumatraPDF.exe",
+    ]
+    for c in candidates:
+        if c and Path(c).is_file():
+            return c
+    return None
+
+
+def _expand_page_indices(range_str: str, total_pages: int) -> list[int]:
+    cleaned = (range_str or "").strip().lower()
+    if not cleaned or cleaned == "all":
+        return list(range(total_pages))
+    indices: set[int] = set()
+    for part in (p.strip() for p in cleaned.split(",") if p.strip()):
+        if "-" in part:
+            a_s, b_s = part.split("-", 1)
+            for p in range(int(a_s.strip()), int(b_s.strip()) + 1):
+                if 1 <= p <= total_pages:
+                    indices.add(p - 1)
+        elif part.isdigit():
+            p = int(part)
+            if 1 <= p <= total_pages:
+                indices.add(p - 1)
+    return sorted(indices) or list(range(total_pages))
+
+
+def prepare_print_file(source_path: Path, page_range: str, total_pages: int) -> tuple[Path, bool]:
+    """If a custom page range is requested, write a temporary subset PDF."""
+    cleaned = (page_range or "").strip().lower()
+    if not cleaned or cleaned == "all" or PdfReader is None or PdfWriter is None:
+        return source_path, False
+
+    indices = _expand_page_indices(cleaned, total_pages)
+    if len(indices) == total_pages:
+        return source_path, False
+
+    reader = PdfReader(str(source_path))
+    writer = PdfWriter()
+    for idx in indices:
+        writer.add_page(reader.pages[idx])
+    tmp_path = UPLOAD_DIR / f"_print_{uuid.uuid4().hex}.pdf"
+    with tmp_path.open("wb") as fh:
+        writer.write(fh)
+    return tmp_path, True
+
+
+def is_virtual_file_printer(name: str) -> bool:
+    """Return True for printers that normally open a Windows Save As dialog."""
+    low = (name or "").strip().lower()
+    if not low:
+        return False
+    markers = (
+        "print to pdf",
+        "xps document writer",
+        "save as pdf",
+        "pdfcreator",
+        "foxit pdf",
+        "cutepdf",
+        "dopdf",
+        "pdf writer",
+    )
+    return any(m in low for m in markers)
+
+
+def wait_for_spooler_completion(printer_name: str, timeout: float = 180.0) -> bool:
+    """Wait until the Windows print spooler confirms there are no active/pending jobs."""
+    if sys.platform != "win32" or win32print is None or not printer_name:
+        return True
+    deadline = time.monotonic() + max(5.0, timeout)
+    idle_streak = 0
+    while time.monotonic() < deadline:
+        handle = None
+        try:
+            handle = win32print.OpenPrinter(printer_name)
+            jobs = win32print.EnumJobs(handle, 0, -1, 1)
+            if not jobs:
+                idle_streak += 1
+                if idle_streak >= 2:
+                    return True
+            else:
+                idle_streak = 0
+        except Exception:
+            return True
+        finally:
+            if handle is not None:
+                try:
+                    win32print.ClosePrinter(handle)
+                except Exception:
+                    pass
+        time.sleep(0.5)
+    return False
+
+
+def dispatch_print_job(job_row: sqlite3.Row, printer_name: str = "") -> dict[str, Any]:
+    """Trigger the OS print command and WAIT until the print is confirmed completed."""
+    source_path = (UPLOAD_DIR / job_row["stored_filename"]).resolve()
+    if not source_path.exists():
+        return {"ok": False, "error": "PDF file not found on disk."}
+
+    target_printer = (printer_name or "").strip()
+    if not target_printer and win32print is not None:
+        try:
+            target_printer = win32print.GetDefaultPrinter()
+        except Exception:
+            target_printer = ""
+
+    print_path, is_temp = prepare_print_file(
+        source_path,
+        job_row["page_range"],
+        int(job_row["total_pages"]),
+    )
+
+    copies = max(1, int(job_row["copies"]))
+    color_mode = job_row["color_mode"]
+    sides = job_row["sides"]
+    orientation = job_row["orientation"]
+
+    def _cleanup_temp() -> None:
+        if is_temp and print_path.exists():
+            try:
+                print_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    # Prepare automatic output path for virtual PDF/XPS printers (eliminates Save As dialog)
+    output_file_arg = ""
+    if is_virtual_file_printer(target_printer):
+        safe_orig = secure_filename(job_row["original_filename"]) or "document.pdf"
+        if not safe_orig.lower().endswith(".pdf"):
+            safe_orig += ".pdf"
+        PRINTED_DIR.mkdir(parents=True, exist_ok=True)
+        output_file_arg = str((PRINTED_DIR / f"{job_row['token']}_{safe_orig}").resolve())
+
+    # 1. Native silent printing via PySide6 QtPdf + QPrinter when using a virtual PDF/XPS printer
+    #    (supports setOutputFileName to completely bypass Windows "Save Print Output As" dialog)
+    def _run_qt_pdf() -> dict[str, Any]:
+        import json as _json
+
+        qt_script = str(BASE_DIR / "qt_print.py")
+        cmd = [
+            sys.executable,
+            qt_script,
+            "--file",
+            str(print_path),
+            "--printer",
+            target_printer,
+            "--copies",
+            str(copies),
+            "--color",
+            color_mode,
+            "--sides",
+            sides,
+            "--paper",
+            job_row["paper_size"],
+            "--orientation",
+            orientation,
+            "--wait-spooler",
+        ]
+        if output_file_arg:
+            cmd.extend(["--output", output_file_arg])
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+            stdout = (proc.stdout or "").strip()
+            last_line = stdout.splitlines()[-1] if stdout else ""
+            parsed = _json.loads(last_line) if last_line.startswith("{") else {}
+            if proc.returncode == 0 and parsed.get("ok"):
+                out_saved = parsed.get("output_file") or ""
+                confirmed = bool(parsed.get("confirmed", True))
+                return {
+                    "ok": True,
+                    "confirmed": confirmed,
+                    "method": "QtPdf Direct Print",
+                    "printer": parsed.get("printer") or target_printer or "System Default",
+                    "output_file": out_saved,
+                    "pages": parsed.get("pages"),
+                    "copies": parsed.get("copies"),
+                    "message": (
+                        f"Saved directly to {Path(out_saved).name} (no Save As dialog)."
+                        if out_saved
+                        else f"Confirmed printed {parsed.get('pages', 1)} page(s) × {copies} on {parsed.get('printer') or target_printer or 'default printer'}."
+                    ),
+                }
+            return {
+                "ok": False,
+                "fallback": "browser_print",
+                "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                "error": parsed.get("error") or (proc.stderr or "QtPdf print failed.").strip()[:200],
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "fallback": "browser_print",
+                "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                "error": f"Printer '{target_printer or 'System Default'}' timed out waiting for completion.",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "fallback": "browser_print",
+                "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                "error": f"QtPdf print failed: {exc}",
+            }
+        finally:
+            _cleanup_temp()
+
+    # For virtual PDF/XPS printers, always use QtPdf first so we bypass the Save As dialog
+    if output_file_arg and has_qt_pdf_printer():
+        return _run_qt_pdf()
+
+    # 2. Silent exact printing via SumatraPDF (if installed on Windows)
+    sumatra = find_sumatra_pdf()
+    if sumatra:
+        ps_parts = [f"{copies}x"]
+        ps_parts.append("color" if color_mode == "color" else "monochrome")
+        if sides == "duplex-long":
+            ps_parts.append("duplexlong")
+        elif sides == "duplex-short":
+            ps_parts.append("duplexshort")
+        else:
+            ps_parts.append("simplex")
+        ps_parts.append(orientation if orientation in ("portrait", "landscape") else "portrait")
+        ps_parts.append("fit")
+
+        cmd = [sumatra, "-silent"]
+        if target_printer:
+            cmd.extend(["-print-to", target_printer])
+        else:
+            cmd.append("-print-to-default")
+        cmd.extend(["-print-settings", ",".join(ps_parts), str(print_path)])
+        try:
+            proc = subprocess.run(cmd, timeout=180)
+            if proc.returncode != 0:
+                return {"ok": False, "error": f"SumatraPDF exited with code {proc.returncode}."}
+            confirmed = wait_for_spooler_completion(target_printer, timeout=180.0)
+            return {
+                "ok": True,
+                "confirmed": confirmed,
+                "method": "SumatraPDF (silent)",
+                "printer": target_printer or "System Default",
+                "output_file": "",
+                "settings": ",".join(ps_parts),
+                "message": f"Confirmed printed on {target_printer or 'default printer'}.",
+            }
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "SumatraPDF timed out waiting for print completion."}
+        except Exception as exc:
+            return {"ok": False, "error": f"SumatraPDF failed: {exc}"}
+        finally:
+            _cleanup_temp()
+
+    # 3. Native silent printing via PySide6 QtPdf + QPrinter (works without Adobe/SumatraPDF!)
+    if has_qt_pdf_printer():
+        return _run_qt_pdf()
+
+    # 4. Native Windows print command via ShellExecute (when a PDF handler registers 'printto')
+    if sys.platform == "win32" and win32api is not None:
+        try:
+            for _ in range(copies):
+                if target_printer:
+                    win32api.ShellExecute(0, "printto", str(print_path), f'"{target_printer}"', ".", 0)
+                else:
+                    win32api.ShellExecute(0, "print", str(print_path), None, ".", 0)
+            confirmed = wait_for_spooler_completion(target_printer, timeout=180.0)
+            return {
+                "ok": True,
+                "confirmed": confirmed,
+                "method": "Windows ShellExecute",
+                "printer": target_printer or "System Default",
+                "output_file": "",
+                "copies_dispatched": copies,
+                "message": f"Triggered and completed Windows print on {target_printer or 'default printer'}.",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "fallback": "browser_print",
+                "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                "error": f"No PDF print handler registered in Windows ({exc}).",
+            }
+
+    # 3. CUPS fallback (macOS / Linux)
+    lp_bin = shutil.which("lp")
+    if lp_bin:
+        cmd = [lp_bin, "-n", str(copies)]
+        if target_printer:
+            cmd.extend(["-d", target_printer])
+        if sides in ("duplex-long", "duplex-short"):
+            cmd.extend(["-o", "sides=two-sided-long-edge" if sides == "duplex-long" else "sides=two-sided-short-edge"])
+        cmd.append(str(print_path))
+        try:
+            subprocess.run(cmd, check=True, timeout=10)
+            return {
+                "ok": True,
+                "method": "CUPS lp",
+                "printer": target_printer or "System Default",
+                "message": f"Sent to {target_printer or 'default printer'} via lp.",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"lp command failed: {exc}"}
+        finally:
+            _cleanup_temp()
+
+    _cleanup_temp()
+    return {"ok": False, "error": "No supported print handler found on this computer."}
+
+
+def estimate_job_seconds(row: sqlite3.Row, settings: dict[str, Any]) -> int:
+    """Estimate how long a print job takes based on sheets, copies, and configured printer speed."""
+    base = float(settings.get("est_base_seconds", 30.0))
+    per_sheet = float(settings.get("est_seconds_per_sheet", 15.0))
+    selected = int(row["selected_pages"] or 1)
+    copies = int(row["copies"] or 1)
+    is_duplex = row["sides"] in ("duplex-long", "duplex-short")
+    sheets = math.ceil(selected / 2) if is_duplex else selected
+    total_sheets = max(1, sheets * copies)
+    color_factor = 1.35 if row["color_mode"] == "color" else 1.0
+    return int(round(base + total_sheets * per_sheet * color_factor))
+
+
+def format_eta_range(seconds: int) -> str:
+    """Return a friendly range like '2–3 min' or '< 1 min'."""
+    if seconds <= 0:
+        return "Starting now"
+    if seconds < 45:
+        return "< 1 min"
+    low_min = max(1, math.floor(seconds / 60))
+    high_min = max(low_min + 1, math.ceil((seconds + 45) / 60))
+    return f"{low_min}–{high_min} min"
+
+
+def compute_queue_metadata(db: sqlite3.Connection, settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Calculate live queue position and ETA seconds for every active job (FIFO order)."""
+    rows = db.execute(
+        """
+        SELECT * FROM print_jobs
+        WHERE status IN ('printing', 'queued')
+        ORDER BY CASE WHEN status = 'printing' THEN 0 ELSE 1 END, priority DESC, id ASC
+        """
+    ).fetchall()
+
+    now_utc = datetime.now(timezone.utc)
+    meta: dict[str, dict[str, Any]] = {}
+    cumulative_wait = 0
+    queued_pos = 0
+
+    for row in rows:
+        est = estimate_job_seconds(row, settings)
+        token = row["token"]
+        if row["status"] == "printing":
+            try:
+                started = datetime.fromisoformat(row["updated_at"])
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                elapsed = max(0, int((now_utc - started).total_seconds()))
+            except Exception:
+                elapsed = 0
+            remaining = max(15, est - elapsed)
+            meta[token] = {
+                "queue_position": 0,
+                "eta_seconds": remaining,
+                "eta_label": format_eta_range(remaining),
+                "job_est_seconds": est,
+            }
+            cumulative_wait += remaining
+        else:
+            queued_pos += 1
+            eta = max(15, cumulative_wait)
+            meta[token] = {
+                "queue_position": queued_pos,
+                "eta_seconds": eta,
+                "eta_label": format_eta_range(eta),
+                "job_est_seconds": est,
+            }
+            cumulative_wait += est
+
+    return meta
+
+
+def serialize_job(row: sqlite3.Row, queue_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    data = {
+        "id": row["id"],
+        "token": row["token"],
+        "customer_name": row["customer_name"],
+        "customer_phone": row["customer_phone"],
+        "customer_email": row["customer_email"],
+        "station": row["station"],
+        "notes": row["notes"],
+        "original_filename": row["original_filename"],
+        "file_size": row["file_size"],
+        "total_pages": row["total_pages"],
+        "selected_pages": row["selected_pages"],
+        "page_range": row["page_range"],
+        "copies": row["copies"],
+        "color_mode": row["color_mode"],
+        "sides": row["sides"],
+        "paper_size": row["paper_size"],
+        "orientation": row["orientation"],
+        "finishing": row["finishing"],
+        "estimated_cost": row["estimated_cost"],
+        "status": row["status"],
+        "print_method": row["print_method"] if "print_method" in row.keys() else "",
+        "printed_to": row["printed_to"] if "printed_to" in row.keys() else "",
+        "print_error": row["print_error"] if "print_error" in row.keys() else "",
+        "output_file": row["output_file"] if "output_file" in row.keys() else "",
+        "priority": int(row["priority"]) if "priority" in row.keys() else 0,
+        "output_url": (
+            url_for("serve_job_output", token=row["token"])
+            if ("output_file" in row.keys() and row["output_file"] and Path(row["output_file"]).exists())
+            else ""
+        ),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "preview_url": url_for("serve_job_file", token=row["token"]),
+        "download_url": url_for("serve_job_file", token=row["token"], download=1),
+        "status_url": url_for("status_page", token=row["token"]),
+    }
+    if queue_meta:
+        data.update(queue_meta)
+    else:
+        data.update({"queue_position": None, "eta_seconds": 0, "eta_label": ""})
+    return data
+
+
+# Sequential background print queue worker so jobs print one at a time
+_queue_lock = threading.Lock()
+_queue_wake = threading.Event()
+_worker_started = False
+
+
+def _run_print_queue_worker() -> None:
+    """Strictly sequential print worker.
+
+    Only ONE job is dispatched to the printer at a time. The worker waits until
+    dispatch_print_job() confirms printing has actually completed (output PDF
+    written for virtual PDF printers, and Windows spooler queue cleared for
+    physical printers) before marking the job 'ready' and picking the next job.
+    """
+    last_cleanup = 0.0
+    while True:
+        _queue_wake.wait(timeout=2.0)
+        _queue_wake.clear()
+        if time.monotonic() - last_cleanup > 3600.0:
+            last_cleanup = time.monotonic()
+            try:
+                cleanup_old_files()
+            except Exception as exc:
+                logger.warning("Scheduled cleanup error: %s", exc)
+        while True:
+            with _queue_lock:
+                conn = None
+                try:
+                    conn = sqlite3.connect(DB_PATH)
+                    conn.row_factory = sqlite3.Row
+                    settings_rows = conn.execute("SELECT key, value FROM settings").fetchall()
+                    s = dict(DEFAULT_SETTINGS)
+                    for r in settings_rows:
+                        k, v = r["key"], r["value"]
+                        if k in ("est_base_seconds", "est_seconds_per_sheet", "retention_hours"):
+                            try:
+                                s[k] = float(v)
+                            except ValueError:
+                                pass
+                        else:
+                            s[k] = v
+
+                    if str(s.get("auto_print", "1")) != "1" or str(s.get("queue_paused", "0")) == "1":
+                        break
+
+                    # In 'agent' mode, the remote designated print-station PC claims jobs via /api/agent/next
+                    if str(s.get("print_mode", "server")) == "agent":
+                        break
+
+                    # If another job is currently marked 'printing' (e.g. manual Print button),
+                    # wait for it to finish before selecting the next queued job.
+                    active = conn.execute(
+                        "SELECT token FROM print_jobs WHERE status = 'printing' ORDER BY id ASC LIMIT 1"
+                    ).fetchone()
+                    if active is not None:
+                        break
+
+                    next_job = conn.execute(
+                        "SELECT * FROM print_jobs WHERE status = 'queued' AND print_error = '' "
+                        "ORDER BY priority DESC, id ASC LIMIT 1"
+                    ).fetchone()
+                    if next_job is None:
+                        break
+
+                    token = next_job["token"]
+                    now = datetime.now(timezone.utc).isoformat()
+                    conn.execute(
+                        "UPDATE print_jobs SET status = 'printing', print_error = '', updated_at = ? WHERE token = ?",
+                        (now, token),
+                    )
+                    log_print_event(conn, token, "printing", "Dispatched to printer", str(s.get("selected_printer", "")))
+                    conn.commit()
+                    logger.info("Printing job %s (waiting for completion confirmation)...", token)
+
+                    # Release DB connection while blocking on the actual print completion
+                    conn.close()
+                    conn = None
+
+                    with app.app_context():
+                        res = dispatch_print_job(next_job, str(s.get("selected_printer", "")))
+
+                    conn = sqlite3.connect(DB_PATH)
+                    conn.row_factory = sqlite3.Row
+                    done_at = datetime.now(timezone.utc).isoformat()
+                    if res.get("ok") and res.get("confirmed", True):
+                        conn.execute(
+                            """
+                            UPDATE print_jobs
+                            SET status = 'ready',
+                                print_method = ?,
+                                printed_to = ?,
+                                output_file = ?,
+                                print_error = '',
+                                updated_at = ?
+                            WHERE token = ?
+                            """,
+                            (
+                                str(res.get("method", "")),
+                                str(res.get("printer", "")),
+                                str(res.get("output_file", "")),
+                                done_at,
+                                token,
+                            ),
+                        )
+                        log_print_event(
+                            conn,
+                            token,
+                            "completed",
+                            str(res.get("message", "Print confirmed completed.")),
+                            str(res.get("printer", "")),
+                            str(res.get("method", "")),
+                        )
+                        conn.commit()
+                        logger.info(
+                            "CONFIRMED completed %s on %s (via %s)%s",
+                            token,
+                            res.get("printer"),
+                            res.get("method"),
+                            f" -> {res.get('output_file')}" if res.get("output_file") else "",
+                        )
+                        out_saved = str(res.get("output_file") or "")
+                        if (
+                            out_saved
+                            and sys.platform == "win32"
+                            and str(s.get("open_output_after_print", "1")) == "1"
+                            and Path(out_saved).exists()
+                        ):
+                            try:
+                                os.startfile(out_saved)
+                            except Exception as open_exc:
+                                logger.warning("Could not auto-open output PDF %s: %s", out_saved, open_exc)
+                        # Continue loop immediately to select the next queued job
+                        continue
+                    else:
+                        if res.get("ok") and not res.get("confirmed", True):
+                            err_msg = f"Printer '{res.get('printer', '')}' did not confirm completion (spooler timed out or printer is offline)."
+                        else:
+                            err_msg = str(res.get("error", "Print dispatch failed."))
+                        conn.execute(
+                            "UPDATE print_jobs SET status = 'queued', print_error = ?, updated_at = ? WHERE token = ?",
+                            (err_msg, done_at, token),
+                        )
+                        log_print_event(conn, token, "failed", err_msg, str(s.get("selected_printer", "")))
+                        conn.commit()
+                        logger.warning("Auto-print failed for %s: %s", token, err_msg)
+                        # Continue loop so other valid jobs aren't permanently blocked
+                        continue
+                except Exception as exc:
+                    logger.exception("Queue worker error: %s", exc)
+                    break
+                finally:
+                    if conn is not None:
+                        conn.close()
+
+
+def _auto_dispatch_job(
+    db: sqlite3.Connection,
+    row: sqlite3.Row,
+    settings: dict[str, Any],
+) -> tuple[sqlite3.Row, dict[str, dict[str, Any]], dict[str, Any] | None]:
+    """Queue the job and wake the strict sequential print worker immediately."""
+    token = row["token"]
+    qmeta_map = compute_queue_metadata(db, settings)
+    if str(settings.get("auto_print", "1")) != "1":
+        return row, qmeta_map, None
+
+    meta = qmeta_map.get(token, {})
+    active_other = db.execute(
+        "SELECT token FROM print_jobs WHERE status = 'printing' AND token != ? LIMIT 1",
+        (token,),
+    ).fetchone()
+    _queue_wake.set()
+    if active_other is not None:
+        return row, qmeta_map, {
+            "ok": True,
+            "queued": True,
+            "printer_busy_with": active_other["token"],
+            "queue_position": meta.get("queue_position", 1),
+            "eta_label": meta.get("eta_label", "2–3 min"),
+            "message": f"Queued behind {active_other['token']} — will start automatically once printing completes.",
+        }
+    return row, qmeta_map, {
+        "ok": True,
+        "queued": False,
+        "message": "Print automation triggered — sending to printer now.",
+    }
+
+
+def ensure_queue_worker() -> None:
+    global _worker_started
+    if not _worker_started:
+        _worker_started = True
+        t = threading.Thread(target=_run_print_queue_worker, name="printflow-queue", daemon=True)
+        t.start()
+
+
+# ---------------------------------------------------------------------------
+# HTML Page Routes
+# ---------------------------------------------------------------------------
+
+@app.route("/")
+def index() -> str:
+    settings = get_settings()
+    lan_ip = get_lan_ip()
+    port = request.host.split(":")[-1] if ":" in request.host else "5000"
+    scheme = request.scheme
+    default_qr_url = f"{scheme}://{lan_ip}:{port}/print?station={settings['default_station'].replace(' ', '%20')}"
+    return render_template(
+        "index.html",
+        settings=settings,
+        default_qr_url=default_qr_url,
+    )
+
+
+def _shop_is_open(settings: dict[str, Any] | None = None) -> bool:
+    if settings is None:
+        settings = get_settings()
+    return str(settings.get("shop_open", "1")) == "1"
+
+
+@app.route("/print")
+def print_portal() -> str:
+    settings = get_settings()
+    station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
+    if not _shop_is_open(settings):
+        return render_template("shop_closed.html", settings=settings, station=station)
+    return render_template("user_step1.html", settings=settings, station=station, step=1)
+
+
+@app.route("/print/upload")
+def print_step_upload() -> str:
+    settings = get_settings()
+    station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
+    if not _shop_is_open(settings):
+        return render_template("shop_closed.html", settings=settings, station=station)
+    return render_template("user_step2.html", settings=settings, station=station, step=2)
+
+
+@app.route("/print/options")
+def print_step_options() -> str:
+    settings = get_settings()
+    station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
+    if not _shop_is_open(settings):
+        return render_template("shop_closed.html", settings=settings, station=station)
+    return render_template("user_step3.html", settings=settings, station=station, step=3)
+
+
+@app.route("/print/preview")
+def print_step_preview() -> str:
+    settings = get_settings()
+    station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
+    if not _shop_is_open(settings):
+        return render_template("shop_closed.html", settings=settings, station=station)
+    return render_template("user_step4.html", settings=settings, station=station, step=4)
+
+
+@app.route("/status/<token>")
+def status_page(token: str) -> str:
+    settings = get_settings()
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        abort(404)
+    qmeta = compute_queue_metadata(db, settings).get(row["token"])
+    return render_template("status.html", settings=settings, job=serialize_job(row, qmeta))
+
+
+@app.route("/admin/login", methods=["GET", "POST"])
+def admin_login():
+    settings = get_settings()
+    configured = is_admin_pin_enabled(settings)
+    if configured and session.get("admin_authed") is True:
+        return redirect(url_for("admin_dashboard"))
+
+    error = ""
+    client_ip = request.remote_addr or "unknown"
+    admin_user = str(settings.get("admin_username") or "admin").strip() or "admin"
+
+    if request.method == "POST":
+        if not configured:
+            # First-time setup: require creating an admin username + password (no hardcoded creds)
+            new_user = (request.form.get("username") or "admin").strip()[:40] or "admin"
+            new_pin = (request.form.get("pin") or "").strip()
+            confirm_pin = (request.form.get("confirm_pin") or "").strip()
+            if len(new_pin) < 4:
+                error = "Password / PIN must be at least 4 characters."
+            elif confirm_pin and new_pin != confirm_pin:
+                error = "Passwords do not match."
+            else:
+                db = get_db()
+                hashed = generate_password_hash(new_pin)
+                for k, v in (("admin_username", new_user), ("admin_pin_hash", hashed)):
+                    db.execute(
+                        "INSERT INTO settings (key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (k, v),
+                    )
+                log_print_event(db, "SYSTEM", "admin_setup", f"Admin account '{new_user}' created")
+                db.commit()
+                session.permanent = True
+                session["admin_authed"] = True
+                session["admin_user"] = new_user
+                return redirect(url_for("admin_dashboard"))
+        else:
+            lock_secs = _check_login_locked(client_ip)
+            if lock_secs > 0:
+                error = f"Too many failed attempts. Try again in {lock_secs}s."
+            else:
+                entered_user = (request.form.get("username") or admin_user).strip()
+                pin = (request.form.get("pin") or "").strip()
+                user_ok = entered_user.lower() == admin_user.lower()
+                if user_ok and check_password_hash(str(settings["admin_pin_hash"]), pin):
+                    _clear_login_failures(client_ip)
+                    session.permanent = True
+                    session["admin_authed"] = True
+                    session["admin_user"] = admin_user
+                    db = get_db()
+                    log_print_event(db, "SYSTEM", "admin_login", f"Admin '{admin_user}' signed in from {client_ip}")
+                    db.commit()
+                    return redirect(url_for("admin_dashboard"))
+                _record_login_failure(client_ip)
+                error = "Invalid username or password."
+
+    return render_template(
+        "admin_login.html",
+        settings=settings,
+        error=error,
+        setup_mode=not configured,
+        default_username=admin_user,
+    )
+
+
+@app.route("/admin/logout", methods=["POST"])
+def admin_logout():
+    user = session.pop("admin_user", "admin")
+    session.pop("admin_authed", None)
+    try:
+        db = get_db()
+        log_print_event(db, "SYSTEM", "admin_logout", f"Admin '{user}' signed out")
+        db.commit()
+    except Exception:
+        pass
+    return redirect(url_for("admin_login"))
+
+
+@app.route("/admin")
+@require_admin
+def admin_dashboard() -> str:
+    settings = get_settings()
+    lan_ip = get_lan_ip()
+    port = request.host.split(":")[-1] if ":" in request.host else "5000"
+    scheme = request.scheme
+    default_base_url = f"{scheme}://{lan_ip}:{port}"
+    return render_template(
+        "admin.html",
+        settings=settings,
+        default_base_url=default_base_url,
+        lan_ip=lan_ip,
+        pin_enabled=is_admin_pin_enabled(settings),
+    )
+
+
+# ---------------------------------------------------------------------------
+# API Routes
+# ---------------------------------------------------------------------------
+
+@app.route("/api/network-info")
+def api_network_info():
+    lan_ip = get_lan_ip()
+    port = request.host.split(":")[-1] if ":" in request.host else "5000"
+    return jsonify(
+        {
+            "lan_ip": lan_ip,
+            "port": port,
+            "suggested_base_url": f"{request.scheme}://{lan_ip}:{port}",
+        }
+    )
+
+
+@app.route("/api/printer/health")
+def api_printer_health():
+    settings = get_settings()
+    printer_name = request.args.get("printer", str(settings.get("selected_printer", ""))).strip()
+    return jsonify(get_printer_health(printer_name))
+
+
+@app.route("/api/printers")
+def api_printers():
+    settings = get_settings()
+    info = list_system_printers()
+    info["selected_printer"] = settings.get("selected_printer", "")
+    info["auto_print"] = str(settings.get("auto_print", "1")) == "1"
+    info["open_output_after_print"] = str(settings.get("open_output_after_print", "1")) == "1"
+    info["print_mode"] = str(settings.get("print_mode", "server"))
+    info["agent_name"] = str(settings.get("agent_name", ""))
+    info["agent_last_seen"] = str(settings.get("agent_last_seen", ""))
+    info["agent_key"] = str(settings.get("agent_key", ""))
+    info["queue_paused"] = str(settings.get("queue_paused", "0")) == "1"
+    info["shop_open"] = _shop_is_open(settings)
+    info["shop_closed_message"] = str(settings.get("shop_closed_message", ""))
+    info["pin_enabled"] = is_admin_pin_enabled(settings)
+    info["health"] = get_printer_health(str(settings.get("selected_printer", "")))
+    return jsonify(info)
+
+
+@app.route("/api/qr")
+def api_qr():
+    target_url = request.args.get("url", "").strip()
+    if not target_url:
+        target_url = url_for("print_portal", _external=True)
+
+    try:
+        box_size = max(4, min(20, int(request.args.get("size", 10))))
+    except ValueError:
+        box_size = 10
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_H,
+        box_size=box_size,
+        border=2,
+    )
+    qr.add_data(target_url)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="#0f172a", back_color="#ffffff")
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    as_download = request.args.get("download") == "1"
+    return send_file(
+        buf,
+        mimetype="image/png",
+        as_attachment=as_download,
+        download_name="printflow-qr.png",
+    )
+
+
+@app.route("/api/settings", methods=["GET", "POST"])
+def api_settings():
+    db = get_db()
+    if request.method == "GET":
+        return jsonify(get_settings())
+        data = get_settings()
+        data.pop("admin_pin_hash", None)
+        data["pin_enabled"] = is_admin_pin_enabled()
+        return jsonify(data)
+
+    if not is_admin_authed():
+        return jsonify({"error": "Admin login required."}), 401
+
+    payload = request.get_json(silent=True) or {}
+    allowed_keys = set(DEFAULT_SETTINGS.keys())
+    allowed_keys = set(DEFAULT_SETTINGS.keys()) - {"admin_pin_hash"}
+    numeric_keys = {
+        "bw_single_rate",
+        "bw_duplex_rate",
+        "color_single_rate",
+        "color_duplex_rate",
+        "staple_fee",
+        "spiral_binding_fee",
+        "a3_multiplier",
+        "retention_hours",
+        "est_base_seconds",
+        "est_seconds_per_sheet",
+    }
+
+    for k, v in payload.items():
+        if k not in allowed_keys:
+            continue
+        if k in numeric_keys:
+            try:
+                num = float(v)
+                if num < 0 or math.isnan(num) or math.isinf(num):
+                    return jsonify({"error": f"Invalid value for {k}."}), 400
+                v_str = str(round(num, 2))
+            except (TypeError, ValueError):
+                return jsonify({"error": f"Numeric value required for {k}."}), 400
+        else:
+            v_str = str(v).strip()[:80]
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (k, v_str),
+        )
+    db.commit()
+    updated_settings = get_settings()
+    if str(updated_settings.get("auto_print", "1")) == "1" and str(updated_settings.get("queue_paused", "0")) != "1":
+        _queue_wake.set()
+    updated_settings.pop("admin_pin_hash", None)
+    updated_settings["pin_enabled"] = is_admin_pin_enabled()
+    return jsonify(updated_settings)
+
+
+@app.route("/api/admin/pin", methods=["POST"])
+@require_admin
+def api_admin_pin():
+    db = get_db()
+    payload = request.get_json(silent=True) or {}
+    new_pin = str(payload.get("pin") or "").strip()
+    if not new_pin:
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('admin_pin_hash', '') "
+            "ON CONFLICT(key) DO UPDATE SET value = ''"
+        )
+        db.commit()
+        session.pop("admin_authed", None)
+        return jsonify({"ok": True, "pin_enabled": False, "message": "Admin PIN disabled."})
+    if len(new_pin) < 4:
+        return jsonify({"error": "PIN must be at least 4 characters."}), 400
+    hashed = generate_password_hash(new_pin)
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES ('admin_pin_hash', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (hashed,),
+    )
+    db.commit()
+    session["admin_authed"] = True
+    return jsonify({"ok": True, "pin_enabled": True, "message": "Admin PIN enabled."})
+
+
+@app.route("/api/queue/pause", methods=["POST"])
+@require_admin
+def api_queue_pause():
+    db = get_db()
+    payload = request.get_json(silent=True) or {}
+    paused = bool(payload.get("paused", False))
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES ('queue_paused', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        ("1" if paused else "0",),
+    )
+    log_print_event(db, "SYSTEM", "paused" if paused else "resumed", "Queue paused by operator" if paused else "Queue resumed by operator")
+    db.commit()
+    if not paused:
+        _queue_wake.set()
+    return jsonify({"ok": True, "queue_paused": paused})
+
+
+@app.route("/api/history")
+@require_admin
+def api_history():
+    db = get_db()
+    q = request.args.get("q", "").strip()
+    if q:
+        like = f"%{q}%"
+        rows = db.execute(
+            "SELECT * FROM print_logs WHERE token LIKE ? OR event LIKE ? OR detail LIKE ? OR printer LIKE ? ORDER BY id DESC LIMIT 200",
+            (like, like, like, like),
+        ).fetchall()
+    else:
+        rows = db.execute("SELECT * FROM print_logs ORDER BY id DESC LIMIT 200").fetchall()
+    return jsonify(
+        {
+            "logs": [
+                {
+                    "id": r["id"],
+                    "token": r["token"],
+                    "event": r["event"],
+                    "detail": r["detail"],
+                    "printer": r["printer"],
+                    "method": r["method"],
+                    "created_at": r["created_at"],
+                }
+                for r in rows
+            ]
+        }
+    )
+
+
+def _verify_agent_key() -> bool:
+    settings = get_settings()
+    expected = str(settings.get("agent_key") or "").strip()
+    if not expected:
+        return True
+    provided = (request.headers.get("X-Agent-Key") or request.args.get("key") or "").strip()
+    return secrets.compare_digest(provided, expected)
+
+
+@app.route("/api/agent/next", methods=["POST"])
+def api_agent_next():
+    """Called by a designated Print Station PC to claim the next queued job."""
+    if not _verify_agent_key():
+        return jsonify({"error": "Invalid agent key."}), 401
+
+    payload = request.get_json(silent=True) or {}
+    agent_name = str(payload.get("agent_name") or "Print Station").strip()[:80]
+    now = datetime.now(timezone.utc).isoformat()
+    db = get_db()
+    for k, v in (("agent_name", agent_name), ("agent_last_seen", now)):
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (k, v),
+        )
+    db.commit()
+
+    settings = get_settings()
+    if str(settings.get("print_mode", "server")) != "agent":
+        return jsonify({"job": None, "reason": "server_mode"})
+    if str(settings.get("auto_print", "1")) != "1":
+        return jsonify({"job": None, "reason": "auto_print_off"})
+    if str(settings.get("queue_paused", "0")) == "1":
+        return jsonify({"job": None, "reason": "queue_paused"})
+
+    with _queue_lock:
+        active = db.execute("SELECT token FROM print_jobs WHERE status = 'printing' LIMIT 1").fetchone()
+        if active is not None:
+            return jsonify({"job": None, "reason": "busy", "busy_with": active["token"]})
+
+        next_job = db.execute(
+            "SELECT * FROM print_jobs WHERE status = 'queued' AND print_error = '' "
+            "ORDER BY priority DESC, id ASC LIMIT 1"
+        ).fetchone()
+        if next_job is None:
+            return jsonify({"job": None, "reason": "empty"})
+
+        token = next_job["token"]
+        db.execute(
+            "UPDATE print_jobs SET status = 'printing', printed_to = ?, print_error = '', updated_at = ? WHERE token = ?",
+            (agent_name, now, token),
+        )
+        log_print_event(db, token, "printing", f"Claimed by Print Station '{agent_name}'", agent_name, "Remote Agent")
+        db.commit()
+        claimed = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token,)).fetchone()
+        return jsonify({
+            "job": {
+                **serialize_job(claimed),
+                "download_url": url_for("api_agent_job_file", token=token),
+            }
+        })
+
+
+@app.route("/api/agent/jobs/<token>/file")
+def api_agent_job_file(token: str):
+    if not _verify_agent_key():
+        return jsonify({"error": "Invalid agent key."}), 401
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        abort(404)
+    file_path = (UPLOAD_DIR / row["stored_filename"]).resolve()
+    if not file_path.exists() or file_path.parent != UPLOAD_DIR.resolve():
+        abort(404)
+    return send_file(
+        io.BytesIO(file_path.read_bytes()),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=row["original_filename"],
+    )
+
+
+@app.route("/api/agent/jobs/<token>/complete", methods=["POST"])
+def api_agent_job_complete(token: str):
+    if not _verify_agent_key():
+        return jsonify({"error": "Invalid agent key."}), 401
+    payload = request.get_json(silent=True) or {}
+    printer = str(payload.get("printer") or "Remote Printer").strip()[:120]
+    method = str(payload.get("method") or "Remote Agent").strip()[:80]
+    detail = str(payload.get("message") or f"Confirmed printed on {printer}").strip()[:300]
+    now = datetime.now(timezone.utc).isoformat()
+    db = get_db()
+    db.execute(
+        "UPDATE print_jobs SET status = 'ready', printed_to = ?, print_method = ?, print_error = '', updated_at = ? WHERE token = ?",
+        (printer, method, now, token.upper()),
+    )
+    log_print_event(db, token.upper(), "completed", detail, printer, method)
+    db.commit()
+    return jsonify({"ok": True, "token": token.upper(), "status": "ready"})
+
+
+@app.route("/api/agent/jobs/<token>/fail", methods=["POST"])
+def api_agent_job_fail(token: str):
+    if not _verify_agent_key():
+        return jsonify({"error": "Invalid agent key."}), 401
+    payload = request.get_json(silent=True) or {}
+    err_msg = str(payload.get("error") or "Remote print agent failed.").strip()[:300]
+    printer = str(payload.get("printer") or "Remote Printer").strip()[:120]
+    now = datetime.now(timezone.utc).isoformat()
+    db = get_db()
+    db.execute(
+        "UPDATE print_jobs SET status = 'queued', print_error = ?, updated_at = ? WHERE token = ?",
+        (err_msg, now, token.upper()),
+    )
+    log_print_event(db, token.upper(), "failed", err_msg, printer, "Remote Agent")
+    db.commit()
+    return jsonify({"ok": True, "token": token.upper(), "status": "queued"})
+
+
+@app.route("/api/storage")
+@require_admin
+def api_storage():
+    db = get_db()
+    settings = get_settings()
+    return jsonify(get_storage_stats(db, settings))
+
+
+@app.route("/api/storage/cleanup", methods=["POST"])
+@require_admin
+def api_storage_cleanup():
+    payload = request.get_json(silent=True) or {}
+    clear_finished = bool(payload.get("clear_finished", False))
+    result = cleanup_old_files(clear_finished=clear_finished)
+    db = get_db()
+    stats = get_storage_stats(db, get_settings())
+    return jsonify({"cleanup": result, "storage": stats})
+
+
+@app.route("/api/inspect-pdf", methods=["POST"])
+def api_inspect_pdf():
+    """Quickly inspect an uploaded PDF to return exact server-side page count."""
+    """Quickly inspect an uploaded PDF or image to return exact page count."""
+    file = request.files.get("file")
+    if file is None or not file.filename:
+        return jsonify({"error": "No PDF file provided."}), 400
+        return jsonify({"error": "No file provided."}), 400
+    if not allowed_file(file.filename):
+        return jsonify({"error": "Only PDF files (.pdf) are allowed."}), 400
+        return jsonify({"error": "Only PDF and image files (JPG, PNG, WEBP) are allowed."}), 400
+
+    header = file.read(5)
+    file.seek(0)
+    if header != b"%PDF-":
+        return jsonify({"error": "The uploaded file is not a valid PDF document."}), 400
+
+    tmp_path = UPLOAD_DIR / f"_tmp_{uuid.uuid4().hex}.pdf"
+    try:
+        filename, size, pages = save_uploaded_as_pdf(file, tmp_path)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+    return jsonify(
+        {
+            "filename": filename,
+            "total_pages": pages,
+            "file_size": size,
+        }
+    )
+
+
+@app.route("/api/draft/upload", methods=["POST"])
+def api_draft_upload():
+    """Upload a PDF or image (auto-converted to PDF) as a draft for the mobile wizard."""
+    settings = get_settings()
+    if not _shop_is_open(settings):
+        return jsonify({
+            "error": str(settings.get("shop_closed_message") or "We are currently closed."),
+            "shop_closed": True,
+        }), 403
+    file = request.files.get("file")
+    if file is None or not file.filename:
+        return jsonify({"error": "Please select a PDF or image file."}), 400
+    if not allowed_file(file.filename):
+        return jsonify({"error": "Only PDF and image files (.pdf, .jpg, .png, .webp) are allowed."}), 400
+
+    station = (request.form.get("station") or "Counter 1").strip()[:60]
+    stored_filename = f"{uuid.uuid4().hex}.pdf"
+    save_path = UPLOAD_DIR / stored_filename
+    try:
+        original_filename, file_size, total_pages = save_uploaded_as_pdf(file, save_path)
+    except ValueError as exc:
+        save_path.unlink(missing_ok=True)
+        return jsonify({"error": str(exc)}), 400
+
+    draft_id = uuid.uuid4().hex[:16]
+    now = datetime.now(timezone.utc).isoformat()
+    db = get_db()
+    db.execute(
+        """
+        INSERT INTO drafts (id, station, original_filename, stored_filename, file_size, total_pages, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (draft_id, station, original_filename, stored_filename, file_size, total_pages, now),
+    )
+    db.commit()
+
+    return jsonify(
+        {
+            "draft_id": draft_id,
+            "original_filename": original_filename,
+            "file_size": file_size,
+            "total_pages": total_pages,
+            "preview_url": url_for("serve_draft_file", draft_id=draft_id),
+        }
+    ), 201
+
+
+@app.route("/api/draft/<draft_id>", methods=["GET", "DELETE"])
+def api_draft_detail(draft_id: str):
+    db = get_db()
+    row = db.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+    if row is None:
+        return jsonify({"error": "Draft not found or expired."}), 404
+    if request.method == "GET":
+        return jsonify(
+            {
+                "draft_id": row["id"],
+                "station": row["station"],
+                "original_filename": row["original_filename"],
+                "file_size": row["file_size"],
+                "total_pages": row["total_pages"],
+                "preview_url": url_for("serve_draft_file", draft_id=row["id"]),
+            }
+        )
+    file_path = (UPLOAD_DIR / row["stored_filename"]).resolve()
+    if file_path.exists() and file_path.parent == UPLOAD_DIR.resolve():
+        file_path.unlink(missing_ok=True)
+    db.execute("DELETE FROM drafts WHERE id = ?", (draft_id,))
+    db.commit()
+    return jsonify({"deleted": draft_id})
+
+
+@app.route("/api/draft/<draft_id>/file")
+def serve_draft_file(draft_id: str):
+    db = get_db()
+    row = db.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+    if row is None:
+        abort(404)
+    file_path = (UPLOAD_DIR / row["stored_filename"]).resolve()
+    if not file_path.exists() or file_path.parent != UPLOAD_DIR.resolve():
+        abort(404)
+    return send_file(
+        io.BytesIO(file_path.read_bytes()),
+        mimetype="application/pdf",
+        as_attachment=False,
+        download_name=row["original_filename"],
+    )
+
+
+@app.route("/api/draft/<draft_id>/submit", methods=["POST"])
+def api_draft_submit(draft_id: str):
+    settings_check = get_settings()
+    if not _shop_is_open(settings_check):
+        return jsonify({
+            "error": str(settings_check.get("shop_closed_message") or "We are currently closed."),
+            "shop_closed": True,
+        }), 403
+    db = get_db()
+    draft = db.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+    if draft is None:
+        return jsonify({"error": "Your uploaded file expired. Please upload it again."}), 404
+
+    payload = request.get_json(silent=True) or {}
+    customer_name = str(payload.get("customer_name") or "").strip()
+    customer_phone = str(payload.get("customer_phone") or "").strip()[:32]
+    customer_email = str(payload.get("customer_email") or "").strip()[:120]
+    station = str(payload.get("station") or draft["station"] or "Counter 1").strip()[:60]
+    notes = str(payload.get("notes") or "").strip()[:500]
+    color_mode = str(payload.get("color_mode") or "bw").strip().lower()
+    sides = str(payload.get("sides") or "single").strip().lower()
+    paper_size = str(payload.get("paper_size") or "A4").strip()
+    orientation = str(payload.get("orientation") or "portrait").strip().lower()
+    finishing = str(payload.get("finishing") or "none").strip().lower()
+    page_range_input = str(payload.get("page_range") or "all").strip()
+
+    if not customer_name:
+        return jsonify({"error": "Please enter your name."}), 400
+    if color_mode not in VALID_COLOR_MODES:
+        return jsonify({"error": "Invalid color mode."}), 400
+    if sides not in VALID_SIDES:
+        return jsonify({"error": "Invalid sides option."}), 400
+    if paper_size not in VALID_PAPER_SIZES:
+        return jsonify({"error": "Invalid paper size."}), 400
+    if orientation not in VALID_ORIENTATIONS:
+        return jsonify({"error": "Invalid orientation."}), 400
+    if finishing not in VALID_FINISHING:
+        return jsonify({"error": "Invalid finishing option."}), 400
+
+    try:
+        copies = int(payload.get("copies", 1))
+        if copies < 1 or copies > 200:
+            raise ValueError()
+    except (TypeError, ValueError):
+        return jsonify({"error": "Copies must be between 1 and 200."}), 400
+
+    total_pages = int(draft["total_pages"])
+    try:
+        page_range_norm, selected_pages = parse_page_range(page_range_input, total_pages)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    settings = get_settings()
+    cost_info = calculate_cost(
+        selected_pages=selected_pages,
+        copies=copies,
+        color_mode=color_mode,
+        sides=sides,
+        paper_size=paper_size,
+        finishing=finishing,
+        settings=settings,
+    )
+
+    token = generate_token(db)
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        """
+        INSERT INTO print_jobs (
+            token, customer_name, customer_phone, customer_email, station, notes,
+            original_filename, stored_filename, file_size, total_pages, selected_pages,
+            page_range, copies, color_mode, sides, paper_size, orientation, finishing,
+            estimated_cost, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+        """,
+        (
+            token,
+            customer_name,
+            customer_phone,
+            customer_email,
+            station,
+            notes,
+            draft["original_filename"],
+            draft["stored_filename"],
+            draft["file_size"],
+            total_pages,
+            selected_pages,
+            page_range_norm,
+            copies,
+            color_mode,
+            sides,
+            paper_size,
+            orientation,
+            finishing,
+            cost_info["total"],
+            now,
+            now,
+        ),
+    )
+    db.execute("DELETE FROM drafts WHERE id = ?", (draft_id,))
+    db.commit()
+
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token,)).fetchone()
+    row, qmeta_map, print_result = _auto_dispatch_job(db, row, settings)
+
+    return jsonify(
+        {
+            "job": serialize_job(row, qmeta_map.get(token)),
+            "cost_breakdown": cost_info,
+            "print_dispatch": print_result,
+        }
+    ), 201
+
+
+@app.route("/api/jobs", methods=["GET", "POST"])
+def api_jobs():
+    db = get_db()
+    if request.method == "GET":
+        if not is_admin_authed():
+            return jsonify({"error": "Admin login required."}), 401
+        status_filter = request.args.get("status", "").strip().lower()
+        search = request.args.get("q", "").strip()
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if status_filter and status_filter != "all":
+            if status_filter not in VALID_STATUSES:
+                return jsonify({"error": "Invalid status filter."}), 400
+            clauses.append("status = ?")
+            params.append(status_filter)
+
+        if search:
+            clauses.append("(token LIKE ? OR customer_name LIKE ? OR original_filename LIKE ? OR customer_phone LIKE ?)")
+            like = f"%{search}%"
+            params.extend([like, like, like, like])
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = db.execute(
+            f"SELECT * FROM print_jobs {where} ORDER BY priority DESC, id DESC LIMIT 200",
+            params,
+        ).fetchall()
+
+        counts_rows = db.execute(
+            "SELECT status, COUNT(*) as cnt FROM print_jobs GROUP BY status"
+        ).fetchall()
+        counts = {s: 0 for s in VALID_STATUSES}
+        for r in counts_rows:
+            counts[r["status"]] = r["cnt"]
+
+        rev_row = db.execute(
+            "SELECT COALESCE(SUM(estimated_cost), 0) AS rev FROM print_jobs WHERE status != 'cancelled'"
+        ).fetchone()
+        total_revenue = round(float(rev_row["rev"] or 0.0), 2)
+        settings = get_settings()
+        qmeta_map = compute_queue_metadata(db, settings)
+        active_row = db.execute(
+            "SELECT token, customer_name FROM print_jobs WHERE status = 'printing' ORDER BY id ASC LIMIT 1"
+        ).fetchone()
+        active_job = None
+        if active_row:
+            am = qmeta_map.get(active_row["token"], {})
+            active_job = {
+                "token": active_row["token"],
+                "customer_name": active_row["customer_name"],
+                "eta_seconds": am.get("eta_seconds", 0),
+                "eta_label": am.get("eta_label", ""),
+            }
+
+        return jsonify(
+            {
+                "jobs": [serialize_job(r, qmeta_map.get(r["token"])) for r in rows],
+                "counts": counts,
+                "total": sum(counts.values()),
+                "revenue": total_revenue,
+                "active_job": active_job,
+                "queue_paused": str(settings.get("queue_paused", "0")) == "1",
+                "shop_open": _shop_is_open(settings),
+                "printer_health": get_printer_health(str(settings.get("selected_printer", ""))),
+            }
+        )
+
+    # POST: Create a new print job (supports PDF or JPG/PNG/WEBP image auto-converted to PDF)
+    settings_check = get_settings()
+    if not _shop_is_open(settings_check):
+        return jsonify({
+            "error": str(settings_check.get("shop_closed_message") or "We are currently closed."),
+            "shop_closed": True,
+        }), 403
+    file = request.files.get("file")
+    if file is None or not file.filename:
+        return jsonify({"error": "Please upload a PDF or image file."}), 400
+    if not allowed_file(file.filename):
+        return jsonify({"error": "Only PDF and image files (.pdf, .jpg, .png, .webp) are supported."}), 400
+
+    header = file.read(5)
+    file.seek(0)
+    if header != b"%PDF-":
+        return jsonify({"error": "Invalid PDF file. Please upload a valid .pdf document."}), 400
+
+    customer_name = (request.form.get("customer_name") or "").strip()
+    if not customer_name:
+        return jsonify({"error": "Customer name is required."}), 400
+
+    customer_phone = (request.form.get("customer_phone") or "").strip()[:32]
+    customer_email = (request.form.get("customer_email") or "").strip()[:120]
+    station = (request.form.get("station") or "Counter 1").strip()[:60]
+    notes = (request.form.get("notes") or "").strip()[:500]
+    color_mode = (request.form.get("color_mode") or "bw").strip().lower()
+    sides = (request.form.get("sides") or "single").strip().lower()
+    paper_size = (request.form.get("paper_size") or "A4").strip()
+    orientation = (request.form.get("orientation") or "portrait").strip().lower()
+    finishing = (request.form.get("finishing") or "none").strip().lower()
+    page_range_input = (request.form.get("page_range") or "all").strip()
+
+    if color_mode not in VALID_COLOR_MODES:
+        return jsonify({"error": "Invalid color mode."}), 400
+    if sides not in VALID_SIDES:
+        return jsonify({"error": "Invalid sides option."}), 400
+    if paper_size not in VALID_PAPER_SIZES:
+        return jsonify({"error": "Invalid paper size."}), 400
+    if orientation not in VALID_ORIENTATIONS:
+        return jsonify({"error": "Invalid orientation."}), 400
+    if finishing not in VALID_FINISHING:
+        return jsonify({"error": "Invalid finishing option."}), 400
+
+    try:
+        copies = int(request.form.get("copies", 1))
+        if copies < 1 or copies > 200:
+            raise ValueError()
+    except ValueError:
+        return jsonify({"error": "Copies must be a number between 1 and 200."}), 400
+
+    original_filename = secure_filename(file.filename) or "document.pdf"
+    original_filename_raw = file.filename
+    stored_filename = f"{uuid.uuid4().hex}.pdf"
+    save_path = UPLOAD_DIR / stored_filename
+    file.save(save_path)
+    file_size = save_path.stat().st_size
+    total_pages = detect_pdf_pages(save_path)
+    try:
+        original_filename, file_size, total_pages = save_uploaded_as_pdf(file, save_path)
+    except ValueError as exc:
+        save_path.unlink(missing_ok=True)
+        return jsonify({"error": str(exc)}), 400
+
+    try:
+        page_range_norm, selected_pages = parse_page_range(page_range_input, total_pages)
+    except ValueError as exc:
+        save_path.unlink(missing_ok=True)
+        return jsonify({"error": str(exc)}), 400
+
+    settings = get_settings()
+    cost_info = calculate_cost(
+        selected_pages=selected_pages,
+        copies=copies,
+        color_mode=color_mode,
+        sides=sides,
+        paper_size=paper_size,
+        finishing=finishing,
+        settings=settings,
+    )
+
+    token = generate_token(db)
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        """
+        INSERT INTO print_jobs (
+            token, customer_name, customer_phone, customer_email, station, notes,
+            original_filename, stored_filename, file_size, total_pages, selected_pages,
+            page_range, copies, color_mode, sides, paper_size, orientation, finishing,
+            estimated_cost, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+        """,
+        (
+            token,
+            customer_name,
+            customer_phone,
+            customer_email,
+            station,
+            notes,
+            original_filename,
+            stored_filename,
+            file_size,
+            total_pages,
+            selected_pages,
+            page_range_norm,
+            copies,
+            color_mode,
+            sides,
+            paper_size,
+            orientation,
+            finishing,
+            cost_info["total"],
+            now,
+            now,
+        ),
+    )
+    db.commit()
+
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token,)).fetchone()
+    row, qmeta_map, print_result = _auto_dispatch_job(db, row, settings)
+
+    return jsonify(
+        {
+            "job": serialize_job(row, qmeta_map.get(token)),
+            "cost_breakdown": cost_info,
+            "print_dispatch": print_result,
+        }
+    ), 201
+
+
+@app.route("/api/jobs/<token>/print", methods=["POST"])
+@require_admin
+def api_job_print(token: str):
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        return jsonify({"error": "Print job not found."}), 404
+
+    payload = request.get_json(silent=True) or {}
+    settings = get_settings()
+    printer_name = str(payload.get("printer") or settings.get("selected_printer") or "").strip()
+
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        "UPDATE print_jobs SET status = 'printing', print_error = '', updated_at = ? WHERE token = ?",
+        (now, token.upper()),
+    )
+    db.commit()
+
+    result = dispatch_print_job(row, printer_name)
+    done_at = datetime.now(timezone.utc).isoformat()
+    if not result.get("ok"):
+        db.execute(
+            "UPDATE print_jobs SET status = 'queued', print_error = ?, updated_at = ? WHERE token = ?",
+            (str(result.get("error", "Print trigger failed.")), done_at, token.upper()),
+        )
+        db.commit()
+        return jsonify(result), 500
+
+    db.execute(
+        "UPDATE print_jobs SET status = 'ready', print_method = ?, printed_to = ?, output_file = ?, print_error = '', updated_at = ? WHERE token = ?",
+        (
+            str(result.get("method", "")),
+            str(result.get("printer", "")),
+            str(result.get("output_file", "")),
+            done_at,
+            token.upper(),
+        ),
+    )
+    db.commit()
+    out_saved = str(result.get("output_file") or "")
+    if (
+        out_saved
+        and sys.platform == "win32"
+        and str(settings.get("open_output_after_print", "1")) == "1"
+        and Path(out_saved).exists()
+    ):
+        try:
+            os.startfile(out_saved)
+        except Exception as open_exc:
+            logger.warning("Could not auto-open output PDF %s: %s", out_saved, open_exc)
+    _queue_wake.set()
+    updated = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    return jsonify({"job": serialize_job(updated), "print_dispatch": result})
+
+
+@app.route("/api/jobs/<token>/cancel", methods=["POST"])
+def api_job_customer_cancel(token: str):
+    """Customer self-service cancel — only allowed while the job is still queued."""
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        return jsonify({"error": "Print job not found."}), 404
+    if row["status"] != "queued":
+        return jsonify({
+            "error": f"Cannot cancel because this job is already '{row['status']}'.",
+        }), 409
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        "UPDATE print_jobs SET status = 'cancelled', updated_at = ? WHERE token = ?",
+        (now, token.upper()),
+    )
+    log_print_event(db, token.upper(), "cancelled", "Cancelled by customer while queued")
+    db.commit()
+    updated = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    return jsonify({"job": serialize_job(updated)})
+
+
+@app.route("/api/jobs/<token>/reprint", methods=["POST"])
+@require_admin
+def api_job_reprint(token: str):
+    """Admin one-click reprint: clones an existing job into a fresh queued job."""
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        return jsonify({"error": "Original print job not found."}), 404
+
+    src_path = (UPLOAD_DIR / row["stored_filename"]).resolve()
+    if not src_path.exists() or src_path.parent != UPLOAD_DIR.resolve():
+        return jsonify({"error": "Original PDF file is no longer on disk."}), 404
+
+    new_stored = f"{uuid.uuid4().hex}.pdf"
+    shutil.copy2(src_path, UPLOAD_DIR / new_stored)
+    new_token = generate_token(db)
+    now = datetime.now(timezone.utc).isoformat()
+
+    db.execute(
+        """
+        INSERT INTO print_jobs (
+            token, customer_name, customer_phone, customer_email, station, notes,
+            original_filename, stored_filename, file_size, total_pages, selected_pages,
+            page_range, copies, color_mode, sides, paper_size, orientation, finishing,
+            estimated_cost, status, priority, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)
+        """,
+        (
+            new_token,
+            row["customer_name"],
+            row["customer_phone"],
+            row["customer_email"],
+            row["station"],
+            f"Reprint of {row['token']}" + (f" · {row['notes']}" if row["notes"] else ""),
+            row["original_filename"],
+            new_stored,
+            row["file_size"],
+            row["total_pages"],
+            row["selected_pages"],
+            row["page_range"],
+            row["copies"],
+            row["color_mode"],
+            row["sides"],
+            row["paper_size"],
+            row["orientation"],
+            row["finishing"],
+            row["estimated_cost"],
+            now,
+            now,
+        ),
+    )
+    log_print_event(db, new_token, "reprint", f"Reprint requested from {row['token']}")
+    db.commit()
+    _queue_wake.set()
+    new_row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (new_token,)).fetchone()
+    qmeta = compute_queue_metadata(db, get_settings()).get(new_token)
+    return jsonify({"job": serialize_job(new_row, qmeta)}), 201
+
+
+@app.route("/api/jobs/<token>/retry", methods=["POST"])
+@require_admin
+def api_job_retry(token: str):
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        return jsonify({"error": "Print job not found."}), 404
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        "UPDATE print_jobs SET status = 'queued', print_error = '', updated_at = ? WHERE token = ?",
+        (now, token.upper()),
+    )
+    log_print_event(db, token.upper(), "retry", "Operator retried print job")
+    db.commit()
+    _queue_wake.set()
+    updated = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    qmeta = compute_queue_metadata(db, get_settings()).get(updated["token"])
+    return jsonify({"job": serialize_job(updated, qmeta)})
+
+
+@app.route("/api/jobs/<token>/priority", methods=["POST"])
+@require_admin
+def api_job_priority(token: str):
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        return jsonify({"error": "Print job not found."}), 404
+    payload = request.get_json(silent=True) or {}
+    if payload.get("reset"):
+        new_priority = 0
+        detail = "Priority reset to normal"
+    else:
+        max_row = db.execute("SELECT COALESCE(MAX(priority), 0) FROM print_jobs WHERE status = 'queued'").fetchone()
+        new_priority = int(max_row[0] or 0) + 1
+        detail = f"Bumped to front of queue (priority {new_priority})"
+    db.execute(
+        "UPDATE print_jobs SET priority = ?, updated_at = ? WHERE token = ?",
+        (new_priority, datetime.now(timezone.utc).isoformat(), token.upper()),
+    )
+    log_print_event(db, token.upper(), "priority_bump", detail)
+    db.commit()
+    updated = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    qmeta = compute_queue_metadata(db, get_settings()).get(updated["token"])
+    return jsonify({"job": serialize_job(updated, qmeta)})
+
+
+@app.route("/api/jobs/<token>/output")
+@require_admin
+def serve_job_output(token: str):
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None or not row["output_file"]:
+        abort(404)
+    out_path = Path(row["output_file"]).resolve()
+    if not out_path.exists() or out_path.parent != PRINTED_DIR.resolve():
+        abort(404)
+    as_attachment = request.args.get("download") == "1"
+    return send_file(
+        io.BytesIO(out_path.read_bytes()),
+        mimetype="application/pdf",
+        as_attachment=as_attachment,
+        download_name=out_path.name,
+    )
+
+
+@app.route("/api/jobs/<token>", methods=["GET", "PATCH", "DELETE"])
+def api_job_detail(token: str):
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        return jsonify({"error": "Print job not found."}), 404
+
+    if request.method == "GET":
+        settings = get_settings()
+        qmeta = compute_queue_metadata(db, settings).get(row["token"])
+        return jsonify({"job": serialize_job(row, qmeta)})
+
+    if not is_admin_authed():
+        return jsonify({"error": "Admin login required."}), 401
+
+    if request.method == "PATCH":
+        payload = request.get_json(silent=True) or {}
+        new_status = str(payload.get("status", "")).strip().lower()
+        if new_status not in VALID_STATUSES:
+            return jsonify({"error": f"Status must be one of: {', '.join(VALID_STATUSES)}"}), 400
+        now = datetime.now(timezone.utc).isoformat()
+        if new_status == "queued":
+            db.execute(
+                "UPDATE print_jobs SET status = ?, print_error = '', updated_at = ? WHERE token = ?",
+                (new_status, now, token.upper()),
+            )
+            _queue_wake.set()
+        else:
+            db.execute(
+                "UPDATE print_jobs SET status = ?, updated_at = ? WHERE token = ?",
+                (new_status, now, token.upper()),
+            )
+        db.commit()
+        updated = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+        if new_status in ("ready", "completed", "cancelled"):
+            _queue_wake.set()
+        settings = get_settings()
+        qmeta = compute_queue_metadata(db, settings).get(updated["token"])
+        return jsonify({"job": serialize_job(updated, qmeta)})
+
+    # DELETE
+    file_path = UPLOAD_DIR / row["stored_filename"]
+    if file_path.exists() and file_path.resolve().parent == UPLOAD_DIR.resolve():
+        file_path.unlink(missing_ok=True)
+    if "output_file" in row.keys() and row["output_file"]:
+        out_p = Path(row["output_file"]).resolve()
+        if out_p.exists() and out_p.parent == PRINTED_DIR.resolve():
+            out_p.unlink(missing_ok=True)
+    db.execute("DELETE FROM print_jobs WHERE token = ?", (token.upper(),))
+    db.commit()
+    return jsonify({"deleted": token.upper()})
+
+
+@app.route("/api/jobs/<token>/file")
+def serve_job_file(token: str):
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        abort(404)
+    file_path = (UPLOAD_DIR / row["stored_filename"]).resolve()
+    if not file_path.exists() or file_path.parent != UPLOAD_DIR.resolve():
+        abort(404)
+    as_attachment = request.args.get("download") == "1"
+    return send_file(
+        io.BytesIO(file_path.read_bytes()),
+        mimetype="application/pdf",
+        as_attachment=as_attachment,
+        download_name=row["original_filename"],
+    )
+
+
+@app.errorhandler(413)
+def handle_file_too_large(_err):
+    return jsonify({"error": "File is too large. Maximum allowed PDF size is 50 MB."}), 413
+
+
+import config as _pf_config
+from routes.extended_routes import ext_bp, init_extended_tables
+
+_pf_config.configure_logging()
+app.register_blueprint(ext_bp)
+
+init_db()
+init_extended_tables(DB_PATH)
+ensure_queue_worker()
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", _pf_config.PORT))
+    print(f"\n  PrintFlow Express running on:")
+    print(f"  - Local:   http://127.0.0.1:{port}")
+    print(f"  - Network: http://{get_lan_ip()}:{port}")
+    print(f"  - QR Print Portal: http://{get_lan_ip()}:{port}/print")
+    print(f"  - Operator Admin:  http://127.0.0.1:{port}/admin\n")
+    app.run(host=_pf_config.HOST, port=port, debug=_pf_config.DEBUG)
