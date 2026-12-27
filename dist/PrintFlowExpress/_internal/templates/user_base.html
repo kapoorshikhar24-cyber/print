@@ -24,6 +24,7 @@
           <span>{{ settings.shop_name }}</span>
         </a>
         <div style="display:flex;align-items:center;gap:0.45rem;">
+          <button type="button" id="userThemeBtn" aria-label="Toggle dark mode" title="Toggle Dark / Light Mode" style="border:1px solid var(--border);background:var(--surface-soft);color:var(--text);border-radius:999px;padding:0.22rem 0.5rem;font-size:0.76rem;cursor:pointer;">☾</button>
           <span id="sessionTimerPill" style="display:none;font-size:0.72rem;font-weight:700;color:#4f46e5;background:#eef2ff;border:1px solid #c7d2fe;padding:0.22rem 0.55rem;border-radius:999px;font-variant-numeric:tabular-nums;" title="Time left in your 15-minute print session">--:--</span>
           <span class="user-station">{{ station }}</span>
         </div>
@@ -61,6 +62,23 @@
   {% block scripts %}{% endblock %}
   <script>
     (function () {
+      // Dark / Light mode toggle
+      const themeBtn = document.getElementById('userThemeBtn');
+      const applyTheme = (mode) => {
+        document.documentElement.classList.toggle('dark', mode === 'dark');
+        if (themeBtn) themeBtn.textContent = mode === 'dark' ? '☀' : '☾';
+      };
+      let savedTheme = 'light';
+      try { savedTheme = localStorage.getItem('printflow_theme') || 'light'; } catch (_e) {}
+      applyTheme(savedTheme);
+      if (themeBtn) {
+        themeBtn.addEventListener('click', () => {
+          const next = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+          try { localStorage.setItem('printflow_theme', next); } catch (_e) {}
+          applyTheme(next);
+        });
+      }
+
       const STORAGE_KEY = 'printflow_user_wizard';
       const stepNum = {{ (step or 0) | int }};
       const stationName = {{ station | tojson }};

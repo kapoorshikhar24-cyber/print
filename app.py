@@ -189,6 +189,7 @@ def init_db() -> None:
             output_file TEXT NOT NULL DEFAULT '',
             priority INTEGER NOT NULL DEFAULT 0,
             payment_status TEXT NOT NULL DEFAULT 'unpaid',
+            owner_admin TEXT NOT NULL DEFAULT 'admin',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
@@ -204,6 +205,7 @@ def init_db() -> None:
         ("output_file", "TEXT NOT NULL DEFAULT ''"),
         ("priority", "INTEGER NOT NULL DEFAULT 0"),
         ("payment_status", "TEXT NOT NULL DEFAULT 'unpaid'"),
+        ("owner_admin", "TEXT NOT NULL DEFAULT 'admin'"),
     ):
         if col_name not in existing_cols:
             conn.execute(f"ALTER TABLE print_jobs ADD COLUMN {col_name} {col_def}")
@@ -1199,6 +1201,7 @@ def serialize_job(row: sqlite3.Row, queue_meta: dict[str, Any] | None = None) ->
         "output_file": row["output_file"] if "output_file" in row.keys() else "",
         "priority": int(row["priority"]) if "priority" in row.keys() else 0,
         "payment_status": row["payment_status"] if "payment_status" in row.keys() else "unpaid",
+        "owner_admin": row["owner_admin"] if "owner_admin" in row.keys() else "admin",
         "output_url": (
             url_for("serve_job_output", token=row["token"])
             if ("output_file" in row.keys() and row["output_file"] and Path(row["output_file"]).exists())
@@ -1331,6 +1334,17 @@ def _run_print_queue_worker() -> None:
                             str(res.get("method", "")),
                         )
                         conn.commit()
+                        try:
+                            from services.notification_service import notify_job_ready
+                            notify_job_ready(
+                                token=token,
+                                customer_name=str(next_job["customer_name"] or "Customer"),
+                                phone=str(next_job["customer_phone"] or ""),
+                                email=str(next_job["customer_email"] or ""),
+                                shop_name=str(s.get("shop_name") or "PrintFlow Express"),
+                            )
+                        except Exception as n_exc:
+                            logger.debug("Notification error for %s: %s", token, n_exc)
                         logger.info(
                             "CONFIRMED completed %s on %s (via %s)%s",
                             token,
@@ -1435,43 +1449,86 @@ def index() -> str:
 def _shop_is_open(settings: dict[str, Any] | None = None) -> bool:
     if settings is None:
         settings = get_settings()
-    return str(settings.get("shop_open", "1")) == "1"
+    if str(settings.get("shop_open", "1")) != "1":
+        return False
+    try:
+        from routes.saas_routes import check_global_schedule_open
+        ok, _ = check_global_schedule_open(settings)
+        if not ok:
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _portal_context(settings: dict[str, Any], station: str) -> tuple[dict[str, Any], bool, str]:
+    """Return (branding, is_open, closed_message) for the customer portal."""
+    db = get_db()
+    branding = {"shop_name": settings.get("shop_name", "PrintFlow Express"), "tagline": settings.get("tagline", ""), "brand_color": "#4f46e5", "brand_accent": "#0f172a", "brand_logo_url": "", "qr_pattern": "rounded"}
+    try:
+        from routes.saas_routes import check_global_schedule_open, get_shop_branding, is_schedule_open
+        branding = get_shop_branding(db, settings, station_slug=station)
+        if str(settings.get("shop_open", "1")) != "1":
+            return branding, False, str(settings.get("shop_closed_message") or "We are currently not accepting print orders.")
+        g_ok, g_msg = check_global_schedule_open(settings)
+        if not g_ok:
+            return branding, False, g_msg
+        if branding.get("owner_admin"):
+            owner = db.execute("SELECT * FROM saas_users WHERE lower(username) = lower(?)", (branding["owner_admin"],)).fetchone()
+            if owner is not None:
+                s_ok, s_hint = is_schedule_open(
+                    bool(owner["schedule_enabled"]),
+                    owner["online_time"],
+                    owner["offline_time"],
+                    owner["open_days"],
+                )
+                if not s_ok:
+                    msg = (owner["offline_message"] or "").strip() or "This shop is currently offline."
+                    return branding, False, f"{msg} ({s_hint})".strip()
+    except Exception:
+        if str(settings.get("shop_open", "1")) != "1":
+            return branding, False, str(settings.get("shop_closed_message") or "We are currently not accepting print orders.")
+    return branding, True, ""
 
 
 @app.route("/print")
 def print_portal() -> str:
     settings = get_settings()
     station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
-    if not _shop_is_open(settings):
-        return render_template("shop_closed.html", settings=settings, station=station)
-    return render_template("user_step1.html", settings=settings, station=station, step=1)
+    branding, is_open, closed_msg = _portal_context(settings, station)
+    if not is_open:
+        return render_template("shop_closed.html", settings=settings, branding=branding, station=station, closed_message=closed_msg)
+    return render_template("user_step1.html", settings=settings, branding=branding, station=station, step=1)
 
 
 @app.route("/print/upload")
 def print_step_upload() -> str:
     settings = get_settings()
     station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
-    if not _shop_is_open(settings):
-        return render_template("shop_closed.html", settings=settings, station=station)
-    return render_template("user_step2.html", settings=settings, station=station, step=2)
+    branding, is_open, closed_msg = _portal_context(settings, station)
+    if not is_open:
+        return render_template("shop_closed.html", settings=settings, branding=branding, station=station, closed_message=closed_msg)
+    return render_template("user_step2.html", settings=settings, branding=branding, station=station, step=2)
 
 
 @app.route("/print/options")
 def print_step_options() -> str:
     settings = get_settings()
     station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
-    if not _shop_is_open(settings):
-        return render_template("shop_closed.html", settings=settings, station=station)
-    return render_template("user_step3.html", settings=settings, station=station, step=3)
+    branding, is_open, closed_msg = _portal_context(settings, station)
+    if not is_open:
+        return render_template("shop_closed.html", settings=settings, branding=branding, station=station, closed_message=closed_msg)
+    return render_template("user_step3.html", settings=settings, branding=branding, station=station, step=3)
 
 
 @app.route("/print/preview")
 def print_step_preview() -> str:
     settings = get_settings()
     station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
-    if not _shop_is_open(settings):
-        return render_template("shop_closed.html", settings=settings, station=station)
-    return render_template("user_step4.html", settings=settings, station=station, step=4)
+    branding, is_open, closed_msg = _portal_context(settings, station)
+    if not is_open:
+        return render_template("shop_closed.html", settings=settings, branding=branding, station=station, closed_message=closed_msg)
+    return render_template("user_step4.html", settings=settings, branding=branding, station=station, step=4)
 
 
 @app.route("/status/<token>")
@@ -1533,6 +1590,32 @@ def api_job_upi_qr(token: str):
     return send_file(buf, mimetype="image/png")
 
 
+@app.route("/api/notifications/status")
+def api_notifications_status():
+    from services.notification_service import get_notification_status
+    return jsonify(get_notification_status())
+
+
+@app.route("/api/jobs/<token>/notify-link")
+@require_admin
+def api_job_notify_link(token: str):
+    """Return a ready-to-send WhatsApp click-to-chat link for a job."""
+    from services.notification_service import build_whatsapp_link
+    db = get_db()
+    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
+    if row is None:
+        return jsonify({"error": "Print job not found."}), 404
+    if not job_in_scope(row):
+        return jsonify({"error": "Access denied for this shop's job."}), 403
+    settings = get_settings()
+    msg = f"Hi {row['customer_name']}, your printout (Ticket {row['token']}) is READY for pickup at {settings.get('shop_name', 'PrintFlow Express')}!"
+    return jsonify({
+        "token": row["token"],
+        "message": msg,
+        "whatsapp_link": build_whatsapp_link(row["customer_phone"], msg),
+    })
+
+
 @app.route("/api/jobs/<token>/mark-paid", methods=["POST"])
 @require_admin
 def api_job_mark_paid(token: str):
@@ -1540,6 +1623,8 @@ def api_job_mark_paid(token: str):
     row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
     if row is None:
         return jsonify({"error": "Print job not found."}), 404
+    if not job_in_scope(row):
+        return jsonify({"error": "Access denied for this shop's job."}), 403
     now = datetime.now(timezone.utc).isoformat()
     db.execute(
         "UPDATE print_jobs SET payment_status = 'paid', updated_at = ? WHERE token = ?",
@@ -1653,7 +1738,9 @@ def admin_login():
                 session.permanent = True
                 session["admin_authed"] = True
                 session["admin_user"] = new_user
-                return redirect(url_for("admin_dashboard"))
+                session["admin_role"] = "super_admin"
+                session["assigned_station"] = ""
+                return redirect(url_for("saas.superadmin_dashboard"))
         else:
             lock_secs = _check_login_locked(client_ip)
             if lock_secs > 0:
@@ -1661,18 +1748,62 @@ def admin_login():
             else:
                 entered_user = (request.form.get("username") or admin_user).strip()
                 pin = (request.form.get("pin") or "").strip()
+                db = get_db()
+
+                # 1. Check primary Super Admin account (from settings)
                 user_ok = entered_user.lower() == admin_user.lower()
                 if user_ok and check_password_hash(str(settings["admin_pin_hash"]), pin):
                     _clear_login_failures(client_ip)
                     session.permanent = True
                     session["admin_authed"] = True
                     session["admin_user"] = admin_user
-                    db = get_db()
-                    log_print_event(db, "SYSTEM", "admin_login", f"Admin '{admin_user}' signed in from {client_ip}")
+                    session["admin_role"] = "super_admin"
+                    session["assigned_station"] = ""
+                    log_print_event(db, "SYSTEM", "admin_login", f"Super Admin '{admin_user}' signed in from {client_ip}")
                     db.commit()
-                    return redirect(url_for("admin_dashboard"))
-                _record_login_failure(client_ip)
-                error = "Invalid username or password."
+                    return redirect(url_for("saas.superadmin_dashboard"))
+
+                # 2. Check onboarded SaaS Admin / Sub-User accounts (from saas_users)
+                saas_row = db.execute(
+                    "SELECT * FROM saas_users WHERE lower(username) = lower(?)",
+                    (entered_user,),
+                ).fetchone()
+                if saas_row is not None and check_password_hash(str(saas_row["password_hash"]), pin):
+                    approval = str(saas_row["approval_status"] or "approved") if "approval_status" in saas_row.keys() else "approved"
+                    if approval == "pending":
+                        error = "Your sign-up is pending Super Admin approval."
+                    elif approval == "rejected":
+                        error = "Your sign-up request was rejected by Super Admin."
+                    elif not saas_row["is_active"]:
+                        error = "This account has been deactivated by Super Admin."
+                    else:
+                        parent_inactive = False
+                        if saas_row["role"] == "sub_user" and saas_row["parent_admin"]:
+                            parent = db.execute(
+                                "SELECT is_active FROM saas_users WHERE lower(username) = lower(?)",
+                                (saas_row["parent_admin"],),
+                            ).fetchone()
+                            if parent is not None and not parent["is_active"]:
+                                parent_inactive = True
+                        if parent_inactive:
+                            error = "Your shop admin account is deactivated."
+                        else:
+                            _clear_login_failures(client_ip)
+                            session.permanent = True
+                            session["admin_authed"] = True
+                            session["admin_user"] = saas_row["username"]
+                            session["admin_role"] = saas_row["role"]
+                            session["assigned_station"] = saas_row["assigned_station"] or ""
+                            session["admin_parent"] = saas_row["parent_admin"] or ""
+                            log_print_event(
+                                db, "SYSTEM", "admin_login",
+                                f"{saas_row['role']} '{saas_row['username']}' signed in from {client_ip}",
+                            )
+                            db.commit()
+                            return redirect(url_for("admin_dashboard"))
+                else:
+                    _record_login_failure(client_ip)
+                    error = "Invalid username or password."
 
     return render_template(
         "admin_login.html",
@@ -1680,36 +1811,48 @@ def admin_login():
         error=error,
         setup_mode=not configured,
         default_username=admin_user,
+        signed_out=request.args.get("signed_out") == "1",
     )
 
 
 @app.route("/admin/logout", methods=["POST"])
 def admin_logout():
-    user = session.pop("admin_user", "admin")
-    session.pop("admin_authed", None)
+    user = session.get("admin_user", "admin")
     try:
         db = get_db()
-        log_print_event(db, "SYSTEM", "admin_logout", f"Admin '{user}' signed out")
+        log_print_event(db, "SYSTEM", "admin_logout", f"User '{user}' signed out")
         db.commit()
     except Exception:
         pass
-    return redirect(url_for("admin_login"))
+    session.clear()
+    return redirect(url_for("admin_login", signed_out=1))
 
 
 @app.route("/admin")
 @require_admin
 def admin_dashboard() -> str:
+    from routes.saas_routes import get_shop_branding, get_user_allowed_panels
     settings = get_settings()
     lan_ip = get_lan_ip()
     port = request.host.split(":")[-1] if ":" in request.host else "5000"
     scheme = request.scheme
     default_base_url = f"{scheme}://{lan_ip}:{port}"
+    db = get_db()
+    admin_user = str(session.get("admin_user") or "admin")
+    admin_role = str(session.get("admin_role") or "super_admin")
+    admin_parent = str(session.get("admin_parent") or "")
+    allowed_panels = get_user_allowed_panels(db, admin_user, admin_role, admin_parent)
+    branding = get_shop_branding(db, settings, admin_username=(admin_parent if admin_role == "sub_user" and admin_parent else admin_user))
     return render_template(
         "admin.html",
         settings=settings,
         default_base_url=default_base_url,
         lan_ip=lan_ip,
         pin_enabled=is_admin_pin_enabled(settings),
+        allowed_panels=allowed_panels,
+        branding=branding,
+        admin_user=admin_user,
+        admin_role=admin_role,
     )
 
 
@@ -1758,6 +1901,9 @@ def api_printers():
 
 @app.route("/api/qr")
 def api_qr():
+    from routes.saas_routes import BRANDING_UPLOAD_DIR, get_shop_branding
+    from services.qr_branding_service import generate_branded_qr_png
+
     target_url = request.args.get("url", "").strip()
     if not target_url:
         target_url = url_for("print_portal", _external=True)
@@ -1767,18 +1913,30 @@ def api_qr():
     except ValueError:
         box_size = 10
 
-    qr = qrcode.QRCode(
-        version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_H,
-        box_size=box_size,
-        border=2,
-    )
-    qr.add_data(target_url)
-    qr.make(fit=True)
-    img = qr.make_image(fill_color="#0f172a", back_color="#ffffff")
+    settings = get_settings()
+    db = get_db()
+    station = request.args.get("station", "").strip()
+    admin_param = request.args.get("admin", "").strip()
+    branding = get_shop_branding(db, settings, station_slug=station, admin_username=admin_param)
 
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    shop_name = request.args.get("shop_name", "").strip() or branding.get("shop_name", "")
+    brand_color = request.args.get("color", "").strip() or branding.get("brand_color", "#4f46e5")
+    accent_color = request.args.get("accent", "").strip() or branding.get("brand_accent", "#0f172a")
+    pattern = request.args.get("pattern", "").strip().lower() or branding.get("qr_pattern", "rounded")
+    logo_name = branding.get("brand_logo", "")
+    logo_path = (BRANDING_UPLOAD_DIR / logo_name) if logo_name else None
+
+    png_bytes = generate_branded_qr_png(
+        target_url,
+        shop_name=shop_name,
+        station_label=station,
+        brand_color=brand_color,
+        accent_color=accent_color,
+        pattern=pattern,
+        logo_path=logo_path,
+        box_size=box_size,
+    )
+    buf = io.BytesIO(png_bytes)
     buf.seek(0)
     as_download = request.args.get("download") == "1"
     return send_file(
@@ -1895,14 +2053,32 @@ def api_queue_pause():
 def api_history():
     db = get_db()
     q = request.args.get("q", "").strip()
+    t_clauses, t_params = tenant_sql_clause()
+    if t_clauses:
+        # Strict isolation: non-super-admins only see logs belonging to their own jobs
+        allowed_tokens = [
+            r[0] for r in db.execute(f"SELECT token FROM print_jobs WHERE {' AND '.join(t_clauses)}", t_params).fetchall()
+        ]
+        if not allowed_tokens:
+            return jsonify({"logs": []})
+        placeholders = ",".join("?" for _ in allowed_tokens)
+        base_where = f"token IN ({placeholders})"
+        base_params: list[Any] = list(allowed_tokens)
+    else:
+        base_where = "1 = 1"
+        base_params = []
+
     if q:
         like = f"%{q}%"
         rows = db.execute(
-            "SELECT * FROM print_logs WHERE token LIKE ? OR event LIKE ? OR detail LIKE ? OR printer LIKE ? ORDER BY id DESC LIMIT 200",
-            (like, like, like, like),
+            f"SELECT * FROM print_logs WHERE {base_where} AND (token LIKE ? OR event LIKE ? OR detail LIKE ? OR printer LIKE ?) ORDER BY id DESC LIMIT 200",
+            (*base_params, like, like, like, like),
         ).fetchall()
     else:
-        rows = db.execute("SELECT * FROM print_logs ORDER BY id DESC LIMIT 200").fetchall()
+        rows = db.execute(
+            f"SELECT * FROM print_logs WHERE {base_where} ORDER BY id DESC LIMIT 200",
+            base_params,
+        ).fetchall()
     return jsonify(
         {
             "logs": [
@@ -2113,8 +2289,19 @@ def api_draft_upload():
     station = (request.form.get("station") or "Counter 1").strip()[:60]
     stored_filename = f"{uuid.uuid4().hex}.pdf"
     save_path = UPLOAD_DIR / stored_filename
+    crop_corners = None
+    raw_corners = (request.form.get("crop_corners") or "").strip()
+    if raw_corners:
+        try:
+            import json as _json
+            parsed_corners = _json.loads(raw_corners)
+            if isinstance(parsed_corners, list) and len(parsed_corners) == 4:
+                crop_corners = parsed_corners
+        except Exception:
+            crop_corners = None
     try:
-        original_filename, file_size, total_pages = save_uploaded_as_pdf(file, save_path)
+        from services.pdf_service import save_uploaded_as_pdf as _save_pdf_with_crop
+        original_filename, file_size, total_pages = _save_pdf_with_crop(file, save_path, crop_corners=crop_corners)
     except ValueError as exc:
         save_path.unlink(missing_ok=True)
         return jsonify({"error": str(exc)}), 400
@@ -2194,6 +2381,66 @@ def _extract_customer_token() -> str:
         or request.args.get("customer_token")
         or ""
     ).strip()
+
+
+def resolve_station_owner(db: sqlite3.Connection, station: str) -> str:
+    """Resolve the owning SaaS admin for a given station slug or name."""
+    s = (station or "").strip()
+    if s:
+        try:
+            row = db.execute(
+                "SELECT owner_admin FROM stations WHERE lower(slug) = lower(?) OR lower(name) = lower(?) LIMIT 1",
+                (s, s),
+            ).fetchone()
+            if row and row[0]:
+                return str(row[0]).strip()
+        except Exception:
+            pass
+    return str(get_settings().get("admin_username") or "admin").strip() or "admin"
+
+
+def current_tenant_scope() -> dict[str, str | None]:
+    """Return strict tenant scope for the currently logged-in session."""
+    role = str(session.get("admin_role") or "super_admin")
+    user = str(session.get("admin_user") or "admin")
+    station = str(session.get("assigned_station") or "").strip() or None
+    if role == "super_admin":
+        return {"role": "super_admin", "owner_admin": None, "station": None}
+    if role == "sub_user":
+        parent = str(session.get("admin_parent") or "").strip() or None
+        return {"role": "sub_user", "owner_admin": parent, "station": station}
+    return {"role": "admin", "owner_admin": user, "station": None}
+
+
+def job_in_scope(row: sqlite3.Row) -> bool:
+    """Check whether the logged-in user is authorized to access this print job."""
+    scope = current_tenant_scope()
+    if scope["role"] == "super_admin":
+        return True
+    job_owner = str(row["owner_admin"] if "owner_admin" in row.keys() else "admin").strip().lower()
+    job_station = str(row["station"] or "").strip().lower()
+    if scope["role"] == "admin":
+        return job_owner == str(scope["owner_admin"] or "").strip().lower()
+    # sub_user: locked to assigned station if set, otherwise parent admin
+    if scope["station"]:
+        return job_station == scope["station"].strip().lower()
+    if scope["owner_admin"]:
+        return job_owner == scope["owner_admin"].strip().lower()
+    return False
+
+
+def tenant_sql_clause() -> tuple[list[str], list[Any]]:
+    """Return (clauses, params) to scope SQL queries on print_jobs to the current tenant."""
+    scope = current_tenant_scope()
+    if scope["role"] == "super_admin":
+        return [], []
+    if scope["role"] == "admin":
+        return ["lower(owner_admin) = lower(?)"], [scope["owner_admin"] or ""]
+    if scope["station"]:
+        return ["lower(station) = lower(?)"], [scope["station"]]
+    if scope["owner_admin"]:
+        return ["lower(owner_admin) = lower(?)"], [scope["owner_admin"]]
+    return ["1 = 0"], []
 
 
 def _serialize_customer_session(row: sqlite3.Row) -> dict[str, Any]:
@@ -2378,17 +2625,36 @@ def api_draft_submit(draft_id: str):
         finishing=finishing,
         settings=settings,
     )
+    # Apply optional promo/coupon code server-side
+    coupon_code = str(payload.get("coupon_code") or "").strip().upper()
+    if coupon_code:
+        c_row = db.execute("SELECT * FROM coupons WHERE code = ? AND active = 1", (coupon_code,)).fetchone()
+        if c_row:
+            from services.pricing_service import calculate_cost as _calc_dec
+            cost_info = _calc_dec(
+                selected_pages=selected_pages,
+                copies=copies,
+                color_mode=color_mode,
+                sides=sides,
+                paper_size=paper_size,
+                finishing=finishing,
+                settings=settings,
+                discount_percent=float(c_row["discount_percent"] or 0.0),
+                discount_fixed=float(c_row["discount_fixed"] or 0.0),
+            )
+            db.execute("UPDATE coupons SET usage_count = usage_count + 1 WHERE code = ?", (coupon_code,))
 
     token = generate_token(db)
     now = datetime.now(timezone.utc).isoformat()
+    owner_admin = resolve_station_owner(db, station)
     db.execute(
         """
         INSERT INTO print_jobs (
             token, customer_name, customer_phone, customer_email, station, notes,
             original_filename, stored_filename, file_size, total_pages, selected_pages,
             page_range, copies, color_mode, sides, paper_size, orientation, finishing,
-            estimated_cost, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+            estimated_cost, status, owner_admin, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
         """,
         (
             token,
@@ -2410,6 +2676,7 @@ def api_draft_submit(draft_id: str):
             orientation,
             finishing,
             cost_info["total"],
+            owner_admin,
             now,
             now,
         ),
@@ -2437,8 +2704,8 @@ def api_jobs():
             return jsonify({"error": "Admin login required."}), 401
         status_filter = request.args.get("status", "").strip().lower()
         search = request.args.get("q", "").strip()
-        clauses: list[str] = []
-        params: list[Any] = []
+        clauses, params = tenant_sql_clause()
+        t_clauses, t_params = list(clauses), list(params)
 
         if status_filter and status_filter != "all":
             if status_filter not in VALID_STATUSES:
@@ -2457,21 +2724,35 @@ def api_jobs():
             params,
         ).fetchall()
 
+        t_where = f"WHERE {' AND '.join(t_clauses)}" if t_clauses else ""
         counts_rows = db.execute(
-            "SELECT status, COUNT(*) as cnt FROM print_jobs GROUP BY status"
+            f"SELECT status, COUNT(*) as cnt FROM print_jobs {t_where} GROUP BY status",
+            t_params,
         ).fetchall()
         counts = {s: 0 for s in VALID_STATUSES}
         for r in counts_rows:
             counts[r["status"]] = r["cnt"]
 
+        rev_where = (
+            f"WHERE {' AND '.join(t_clauses)} AND status != 'cancelled'"
+            if t_clauses
+            else "WHERE status != 'cancelled'"
+        )
         rev_row = db.execute(
-            "SELECT COALESCE(SUM(estimated_cost), 0) AS rev FROM print_jobs WHERE status != 'cancelled'"
+            f"SELECT COALESCE(SUM(estimated_cost), 0) AS rev FROM print_jobs {rev_where}",
+            t_params,
         ).fetchone()
         total_revenue = round(float(rev_row["rev"] or 0.0), 2)
         settings = get_settings()
         qmeta_map = compute_queue_metadata(db, settings)
+        active_where = (
+            f"WHERE {' AND '.join(t_clauses)} AND status = 'printing'"
+            if t_clauses
+            else "WHERE status = 'printing'"
+        )
         active_row = db.execute(
-            "SELECT token, customer_name FROM print_jobs WHERE status = 'printing' ORDER BY id ASC LIMIT 1"
+            f"SELECT token, customer_name FROM print_jobs {active_where} ORDER BY id ASC LIMIT 1",
+            t_params,
         ).fetchone()
         active_job = None
         if active_row:
@@ -2576,17 +2857,36 @@ def api_jobs():
         finishing=finishing,
         settings=settings,
     )
+    # Apply optional promo/coupon code server-side
+    coupon_code = str(request.form.get("coupon_code") or "").strip().upper()
+    if coupon_code:
+        c_row = db.execute("SELECT * FROM coupons WHERE code = ? AND active = 1", (coupon_code,)).fetchone()
+        if c_row:
+            from services.pricing_service import calculate_cost as _calc_dec
+            cost_info = _calc_dec(
+                selected_pages=selected_pages,
+                copies=copies,
+                color_mode=color_mode,
+                sides=sides,
+                paper_size=paper_size,
+                finishing=finishing,
+                settings=settings,
+                discount_percent=float(c_row["discount_percent"] or 0.0),
+                discount_fixed=float(c_row["discount_fixed"] or 0.0),
+            )
+            db.execute("UPDATE coupons SET usage_count = usage_count + 1 WHERE code = ?", (coupon_code,))
 
     token = generate_token(db)
     now = datetime.now(timezone.utc).isoformat()
+    owner_admin = resolve_station_owner(db, station)
     db.execute(
         """
         INSERT INTO print_jobs (
             token, customer_name, customer_phone, customer_email, station, notes,
             original_filename, stored_filename, file_size, total_pages, selected_pages,
             page_range, copies, color_mode, sides, paper_size, orientation, finishing,
-            estimated_cost, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+            estimated_cost, status, owner_admin, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
         """,
         (
             token,
@@ -2608,6 +2908,7 @@ def api_jobs():
             orientation,
             finishing,
             cost_info["total"],
+            owner_admin,
             now,
             now,
         ),
@@ -2633,6 +2934,8 @@ def api_job_print(token: str):
     row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
     if row is None:
         return jsonify({"error": "Print job not found."}), 404
+    if not job_in_scope(row):
+        return jsonify({"error": "Access denied for this shop's job."}), 403
 
     payload = request.get_json(silent=True) or {}
     settings = get_settings()
@@ -2712,6 +3015,8 @@ def api_job_reprint(token: str):
     row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
     if row is None:
         return jsonify({"error": "Original print job not found."}), 404
+    if not job_in_scope(row):
+        return jsonify({"error": "Access denied for this shop's job."}), 403
 
     src_path = (UPLOAD_DIR / row["stored_filename"]).resolve()
     if not src_path.exists() or src_path.parent != UPLOAD_DIR.resolve():
@@ -2728,8 +3033,8 @@ def api_job_reprint(token: str):
             token, customer_name, customer_phone, customer_email, station, notes,
             original_filename, stored_filename, file_size, total_pages, selected_pages,
             page_range, copies, color_mode, sides, paper_size, orientation, finishing,
-            estimated_cost, status, priority, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?)
+            estimated_cost, status, priority, owner_admin, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?)
         """,
         (
             new_token,
@@ -2751,6 +3056,7 @@ def api_job_reprint(token: str):
             row["orientation"],
             row["finishing"],
             row["estimated_cost"],
+            row["owner_admin"] if "owner_admin" in row.keys() else "admin",
             now,
             now,
         ),
@@ -2770,6 +3076,8 @@ def api_job_retry(token: str):
     row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
     if row is None:
         return jsonify({"error": "Print job not found."}), 404
+    if not job_in_scope(row):
+        return jsonify({"error": "Access denied for this shop's job."}), 403
     now = datetime.now(timezone.utc).isoformat()
     db.execute(
         "UPDATE print_jobs SET status = 'queued', print_error = '', updated_at = ? WHERE token = ?",
@@ -2790,6 +3098,8 @@ def api_job_priority(token: str):
     row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
     if row is None:
         return jsonify({"error": "Print job not found."}), 404
+    if not job_in_scope(row):
+        return jsonify({"error": "Access denied for this shop's job."}), 403
     payload = request.get_json(silent=True) or {}
     if payload.get("reset"):
         new_priority = 0
@@ -2816,6 +3126,8 @@ def serve_job_output(token: str):
     row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
     if row is None or not row["output_file"]:
         abort(404)
+    if not job_in_scope(row):
+        abort(403)
     out_path = Path(row["output_file"]).resolve()
     if not out_path.exists() or out_path.parent != PRINTED_DIR.resolve():
         abort(404)
@@ -2842,6 +3154,8 @@ def api_job_detail(token: str):
 
     if not is_admin_authed():
         return jsonify({"error": "Admin login required."}), 401
+    if not job_in_scope(row):
+        return jsonify({"error": "Access denied for this shop's job."}), 403
 
     if request.method == "PATCH":
         payload = request.get_json(silent=True) or {}
@@ -2906,10 +3220,12 @@ def handle_file_too_large(_err):
 
 import config as _pf_config
 from routes.extended_routes import ext_bp, init_extended_tables
+from routes.payment_routes import payment_bp
 from routes.saas_routes import saas_bp, init_saas_tables
 
 _pf_config.configure_logging()
 app.register_blueprint(ext_bp)
+app.register_blueprint(payment_bp)
 app.register_blueprint(saas_bp)
 
 init_db()

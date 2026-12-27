@@ -96,7 +96,66 @@ def parse_page_range(
     return label, len(pages)
 
 
-def convert_image_to_pdf(image_stream: io.BytesIO | Any, dest_pdf: Path) -> None:
+def _solve_perspective_coeffs(dst_pts: list[tuple[float, float]], src_pts: list[tuple[float, float]]) -> list[float]:
+    """Solve 8-parameter perspective transform coefficients (pure Python Gaussian elimination).
+
+    Maps destination rectangle points dst_pts -> source quad points src_pts
+    for Pillow's Image.Transform.PERSPECTIVE.
+    """
+    matrix: list[list[float]] = []
+    rhs: list[float] = []
+    for (dx, dy), (sx, sy) in zip(dst_pts, src_pts):
+        matrix.append([dx, dy, 1.0, 0.0, 0.0, 0.0, -sx * dx, -sx * dy])
+        rhs.append(sx)
+        matrix.append([0.0, 0.0, 0.0, dx, dy, 1.0, -sy * dx, -sy * dy])
+        rhs.append(sy)
+
+    n = 8
+    aug = [matrix[i] + [rhs[i]] for i in range(n)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(aug[r][col]))
+        aug[col], aug[pivot] = aug[pivot], aug[col]
+        div = aug[col][col]
+        if abs(div) < 1e-12:
+            raise ValueError("Selected corners cannot form a valid document shape.")
+        aug[col] = [v / div for v in aug[col]]
+        for row in range(n):
+            if row != col:
+                factor = aug[row][col]
+                aug[row] = [aug[row][c] - factor * aug[col][c] for c in range(n + 1)]
+    return [aug[i][n] for i in range(n)]
+
+
+def warp_perspective_image(img: Any, corners_norm: list[dict[str, float]]) -> Any:
+    """Warp a slanted 4-corner quad (TL, TR, BR, BL in 0..1 coords) into a flat straight image."""
+    import math
+    w, h = img.size
+    if len(corners_norm) != 4:
+        return img
+    src_pts = [(float(p["x"]) * w, float(p["y"]) * h) for p in corners_norm]
+    tl, tr, br, bl = src_pts
+    top_w = math.hypot(tr[0] - tl[0], tr[1] - tl[1])
+    bot_w = math.hypot(br[0] - bl[0], br[1] - bl[1])
+    left_h = math.hypot(bl[0] - tl[0], bl[1] - tl[1])
+    right_h = math.hypot(br[0] - tr[0], br[1] - tr[1])
+    dst_w = max(50, int(round(max(top_w, bot_w))))
+    dst_h = max(50, int(round(max(left_h, right_h))))
+    dst_pts = [(0.0, 0.0), (float(dst_w), 0.0), (float(dst_w), float(dst_h)), (0.0, float(dst_h))]
+    coeffs = _solve_perspective_coeffs(dst_pts, src_pts)
+    return img.transform(
+        (dst_w, dst_h),
+        Image.Transform.PERSPECTIVE,
+        coeffs,
+        Image.Resampling.BICUBIC,
+        fillcolor=(255, 255, 255),
+    )
+
+
+def convert_image_to_pdf(
+    image_stream: io.BytesIO | Any,
+    dest_pdf: Path,
+    crop_corners: list[dict[str, float]] | None = None,
+) -> None:
     if Image is None:
         raise ValueError("Image support requires Pillow to be installed.")
     img = Image.open(image_stream)
@@ -109,15 +168,21 @@ def convert_image_to_pdf(image_stream: io.BytesIO | Any, dest_pdf: Path) -> None
         rgb = bg
     else:
         rgb = img.convert("RGB")
+    if crop_corners and len(crop_corners) == 4:
+        rgb = warp_perspective_image(rgb, crop_corners)
     rgb.save(dest_pdf, "PDF", resolution=150.0)
 
 
-def save_uploaded_as_pdf(file_storage: Any, dest_pdf: Path) -> tuple[str, int, int]:
+def save_uploaded_as_pdf(
+    file_storage: Any,
+    dest_pdf: Path,
+    crop_corners: list[dict[str, float]] | None = None,
+) -> tuple[str, int, int]:
     raw_name = file_storage.filename or "document.pdf"
     safe_name = secure_filename(raw_name) or "document.pdf"
     if is_image_file(raw_name):
         try:
-            convert_image_to_pdf(file_storage.stream, dest_pdf)
+            convert_image_to_pdf(file_storage.stream, dest_pdf, crop_corners=crop_corners)
         except Exception as exc:
             dest_pdf.unlink(missing_ok=True)
             raise ValueError(f"Could not convert image to PDF: {exc}")

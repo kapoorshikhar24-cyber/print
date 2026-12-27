@@ -37,7 +37,7 @@ def test_full_platform_flow(tmp_path):
             data={"username": "admin", "pin": "1234", "confirm_pin": "1234"},
             follow_redirects=False,
         )
-        assert setup_resp.status_code == 302 and "/admin" in setup_resp.headers["Location"]
+        assert setup_resp.status_code == 302 and "/superadmin" in setup_resp.headers["Location"]
 
         # Pause queue so jobs stay queued for deterministic assertions
         assert c.post("/api/queue/pause", json={"paused": True}).status_code == 200
@@ -61,9 +61,10 @@ def test_full_platform_flow(tmp_path):
         )
         assert up.status_code == 201
         draft_id = up.get_json()["draft_id"]
-        sub = c.post(f"/api/draft/{draft_id}/submit", json={"customer_name": "Alice"})
+        sub = c.post(f"/api/draft/{draft_id}/submit", json={"customer_name": "Alice", "coupon_code": "SAVE10"})
         assert sub.status_code == 201
         tok = sub.get_json()["job"]["token"]
+        assert sub.get_json()["cost_breakdown"]["discount"] > 0
 
         # Reports & CSV export
         rep = c.get("/api/admin/reports").get_json()
@@ -71,12 +72,16 @@ def test_full_platform_flow(tmp_path):
         csv_resp = c.get("/api/admin/reports/export.csv")
         assert csv_resp.status_code == 200 and tok.encode() in csv_resp.data
 
-        # Online SQLite backup
+        # Online SQLite backup, list & restore
         bk = c.post("/api/storage/backup").get_json()
         assert bk["ok"] is True and (tmp_backups / bk["backup_file"]).exists()
+        bk_list = c.get("/api/storage/backups").get_json()["backups"]
+        assert any(b["filename"] == bk["backup_file"] for b in bk_list)
+        rs = c.post("/api/storage/restore", json={"filename": bk["backup_file"]})
+        assert rs.status_code == 200 and rs.get_json()["ok"] is True
 
-        # SSE heartbeat
-        sse = c.get("/api/events")
+        # SSE heartbeat (single snapshot with ?once=1)
+        sse = c.get("/api/events?once=1")
         assert sse.status_code == 200 and b"data:" in sse.data
 
         # Customer cancel & Admin reprint

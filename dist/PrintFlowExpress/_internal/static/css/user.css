@@ -18,6 +18,36 @@
   --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
+html.dark {
+  --bg: #020617;
+  --surface: #0f172a;
+  --surface-soft: #1e293b;
+  --border: #334155;
+  --border-strong: #475569;
+  --text: #f1f5f9;
+  --muted: #cbd5e1;
+  --soft: #94a3b8;
+  --accent: #6366f1;
+  --accent-dark: #4f46e5;
+  --accent-soft: rgba(99, 102, 241, 0.2);
+  --ok-bg: rgba(15, 118, 110, 0.2);
+  --danger-bg: rgba(190, 18, 60, 0.2);
+}
+html.dark .user-header,
+html.dark .bottom-bar {
+  background: rgba(15, 23, 42, 0.94);
+}
+html.dark .field input,
+html.dark .field select,
+html.dark .field textarea,
+html.dark .choice-btn,
+html.dark .page-chip,
+html.dark .copies-stepper button,
+html.dark .file-change-btn {
+  background: #1e293b;
+  color: #f1f5f9;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }

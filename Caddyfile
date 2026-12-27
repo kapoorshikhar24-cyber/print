@@ -1,0 +1,7 @@
+{$PRINTFLOW_DOMAIN:localhost} {
+    encode gzip
+    request_body {
+        max_size 55MB
+    }
+    reverse_proxy web:5000
+}

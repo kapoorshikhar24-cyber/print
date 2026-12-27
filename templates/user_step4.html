@@ -15,6 +15,12 @@
 
 <div class="summary-card" id="summaryCard"></div>
 
+<div style="margin-top:0.85rem;display:flex;gap:0.5rem;align-items:center;">
+  <input type="text" id="couponInput" placeholder="Promo / Coupon code (optional)" style="flex:1;min-height:44px;padding:0.55rem 0.85rem;border:1.5px solid var(--border-strong);border-radius:10px;font:inherit;font-size:0.9rem;text-transform:uppercase;">
+  <button type="button" class="btn-u btn-u-back" id="applyCouponBtn" style="min-height:44px;font-size:0.86rem;padding:0 0.9rem;">Apply</button>
+</div>
+<div id="couponMsg" style="font-size:0.78rem;margin-top:0.3rem;min-height:1rem;color:var(--soft);"></div>
+
 <div class="total-banner">
   <span>Estimated Total</span>
   <span class="total-amt" id="totalAmt">{{ settings.currency }}0.00</span>
@@ -90,7 +96,48 @@
   if (finishing === 'stapled') perCopy += Number(S.staple_fee || 0);
   if (finishing === 'spiral') perCopy += Number(S.spiral_binding_fee || 0);
 
-  document.getElementById('totalAmt').textContent = `${cur}${(perCopy * copies).toFixed(2)}`;
+  let appliedCoupon = { code: '', pct: 0, fixed: 0 };
+  const baseTotal = perCopy * copies;
+  function renderTotal() {
+    let disc = 0;
+    if (appliedCoupon.pct > 0) disc += baseTotal * (appliedCoupon.pct / 100);
+    if (appliedCoupon.fixed > 0) disc += appliedCoupon.fixed;
+    const finalAmt = Math.max(0, baseTotal - Math.min(baseTotal, disc));
+    document.getElementById('totalAmt').textContent = `${cur}${finalAmt.toFixed(2)}`;
+  }
+  renderTotal();
+
+  document.getElementById('applyCouponBtn').addEventListener('click', async () => {
+    const code = (document.getElementById('couponInput').value || '').trim().toUpperCase();
+    const msg = document.getElementById('couponMsg');
+    if (!code) {
+      appliedCoupon = { code: '', pct: 0, fixed: 0 };
+      msg.textContent = '';
+      renderTotal();
+      return;
+    }
+    try {
+      const r = await fetch('/api/coupons/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      const d = await r.json();
+      if (!r.ok || !d.valid) {
+        appliedCoupon = { code: '', pct: 0, fixed: 0 };
+        msg.style.color = '#be123c';
+        msg.textContent = d.error || 'Invalid coupon code.';
+      } else {
+        appliedCoupon = { code: d.code, pct: Number(d.discount_percent || 0), fixed: Number(d.discount_fixed || 0) };
+        msg.style.color = '#059669';
+        msg.textContent = `Applied ${d.code} (${d.discount_percent > 0 ? d.discount_percent + '% off' : cur + d.discount_fixed + ' off'})`;
+      }
+      renderTotal();
+    } catch (_e) {
+      msg.style.color = '#be123c';
+      msg.textContent = 'Could not check coupon right now.';
+    }
+  });
 
   const rows = [
     ['Name', state.customer_name],
@@ -121,6 +168,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           customer_token: state.customer_token || '',
+          coupon_code: appliedCoupon.code || '',
           customer_name: state.customer_name,
           customer_phone: state.customer_phone,
           station,

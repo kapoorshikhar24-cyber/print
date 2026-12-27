@@ -1,0 +1,65 @@
+services:
+  web:
+    build: .
+    container_name: printflow-web
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - PRINTFLOW_HOST=0.0.0.0
+      - PORT=5000
+      - PRINTFLOW_DEBUG=0
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-printflow}:${POSTGRES_PASSWORD:-printflow_change_me}@postgres:5432/${POSTGRES_DB:-printflow}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - printflow_uploads:/app/uploads
+      - printflow_output:/app/printed_output
+      - printflow_logs:/app/logs
+      - printflow_backups:/app/backups
+      - printflow_data:/app/data
+    expose:
+      - "5000"
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: printflow-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-printflow}
+      POSTGRES_USER: ${POSTGRES_USER:-printflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-printflow_change_me}
+    volumes:
+      - printflow_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-printflow} -d ${POSTGRES_DB:-printflow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: printflow-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - PRINTFLOW_DOMAIN=${PRINTFLOW_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+
+volumes:
+  printflow_uploads:
+  printflow_output:
+  printflow_logs:
+  printflow_backups:
+  printflow_data:
+  printflow_pgdata:
+  caddy_data:
+  caddy_config:

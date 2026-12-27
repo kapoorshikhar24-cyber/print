@@ -1,12 +1,19 @@
 (() => {
   let currency = window.PRINTFLOW_CURRENCY || '₹';
 
+  const allowedPanels = new Set(window.PRINTFLOW_ALLOWED_PANELS || ['queue','qr','pricing','printer','history','coupons','analytics','branding','schedule']);
+  const adminUser = window.PRINTFLOW_ADMIN_USER || 'admin';
+
   const panelMeta = {
     queue: ['Live Print Queue', 'Monitor incoming jobs, preview PDFs, and trigger printing on this computer.'],
-    qr: ['QR Code & Counter Poster', 'Generate a scannable QR code linked straight to your 4-step mobile print portal.'],
-    pricing: ['Pricing & Shop Settings', 'Configure shop branding, print rates, finishing fees, and preview sample totals live.'],
+    qr: ['QR Code & Counter Poster', 'Generate a branded scannable QR code linked straight to your mobile print portal.'],
+    branding: ['Shop Branding & QR Design', 'Customize your shop name, logo, colors, and unique QR code pattern.'],
+    schedule: ['Online / Offline Hours', 'Schedule when your shop portal accepts customer orders automatically.'],
+    pricing: ['Pricing & Shop Settings', 'Configure shop rates, finishing fees, and preview sample totals live.'],
+    coupons: ['Promo & Coupon Codes', 'Create percentage or fixed discount codes for customer checkout.'],
     printer: ['Printer Setup & Security', 'Choose the connected printer, toggle auto-print, and manage Admin PIN protection.'],
     history: ['Print History & Storage', 'Review confirmed print logs, view saved output files, and manage disk cleanup.'],
+    analytics: ['Analytics & Reports', 'Visual revenue breakdown, order distribution, and one-click CSV export.'],
   };
 
   const toastEl = document.getElementById('toast');
@@ -28,7 +35,7 @@
 
   // Sidebar panel switching
   function switchPanel(name) {
-    if (!panelMeta[name]) return;
+    if (!panelMeta[name] || !allowedPanels.has(name)) return;
     document.querySelectorAll('.sb-link[data-panel]').forEach((el) => {
       el.classList.toggle('active', el.dataset.panel === name);
     });
@@ -40,6 +47,19 @@
     if (name === 'history') {
       loadStorage();
       loadHistory();
+      loadBackups();
+    }
+    if (name === 'coupons') {
+      loadCoupons();
+    }
+    if (name === 'analytics') {
+      loadAnalytics();
+    }
+    if (name === 'branding') {
+      loadBranding();
+    }
+    if (name === 'schedule') {
+      loadSchedule();
     }
     try { localStorage.setItem('printflow_admin_tab', name); } catch (_e) {}
   }
@@ -51,10 +71,15 @@
     btn.addEventListener('click', () => switchPanel(btn.dataset.goto));
   });
 
-  // Restore last active tab
+  // Restore last active tab (or fall back to first allowed panel)
   try {
     const lastTab = localStorage.getItem('printflow_admin_tab');
-    if (lastTab && panelMeta[lastTab]) switchPanel(lastTab);
+    if (lastTab && panelMeta[lastTab] && allowedPanels.has(lastTab)) {
+      switchPanel(lastTab);
+    } else if (!allowedPanels.has('queue')) {
+      const firstAllowed = Array.from(allowedPanels).find((p) => panelMeta[p]);
+      if (firstAllowed) switchPanel(firstAllowed);
+    }
   } catch (_e) {}
 
   // QR generator
@@ -71,16 +96,18 @@
   const posterUrl = document.getElementById('posterUrl');
 
   function updateQr() {
+    if (!qrBaseUrl || !qrStation || !qrTargetUrl || !qrImage) return;
     const base = (qrBaseUrl.value || '').trim().replace(/\/+$/, '');
     const station = (qrStation.value || '').trim() || 'Counter 1';
     const target = `${base}/print?station=${encodeURIComponent(station)}`;
+    const qrParams = `url=${encodeURIComponent(target)}&station=${encodeURIComponent(station)}&admin=${encodeURIComponent(adminUser)}`;
     qrTargetUrl.value = target;
-    qrImage.src = `/api/qr?url=${encodeURIComponent(target)}&size=10`;
-    qrStationBadge.textContent = station;
-    downloadQrBtn.href = `/api/qr?url=${encodeURIComponent(target)}&size=14&download=1`;
-    posterQrImg.src = `/api/qr?url=${encodeURIComponent(target)}&size=14`;
-    posterStation.textContent = station;
-    posterUrl.textContent = target;
+    qrImage.src = `/api/qr?${qrParams}&size=10`;
+    if (qrStationBadge) qrStationBadge.textContent = station;
+    if (downloadQrBtn) downloadQrBtn.href = `/api/qr?${qrParams}&size=14&download=1`;
+    if (posterQrImg) posterQrImg.src = `/api/qr?${qrParams}&size=14`;
+    if (posterStation) posterStation.textContent = station;
+    if (posterUrl) posterUrl.textContent = target;
   }
 
   qrBaseUrl.addEventListener('input', updateQr);
@@ -97,10 +124,10 @@
     }
   });
 
-  printPosterBtn.addEventListener('click', () => {
-    updateQr();
-    window.print();
-  });
+  if (printPosterBtn) {
+    printPosterBtn.addEventListener('click', () => window.print());
+  }
+
 
   // Pricing Simulator & Settings
   const settingsForm = document.getElementById('settingsForm');
@@ -209,9 +236,23 @@
     } catch (_e) {}
   }
 
+  let lastHealthState = null;
+
   function updateHealthPill(health) {
     if (!printerHealthPill || !health) return;
     const label = health.label || 'Unknown';
+    if (lastHealthState && lastHealthState !== health.state && (health.state === 'offline' || health.state === 'error')) {
+      playAlertTone('error');
+      toast(`Printer alert: ${health.printer || 'Printer'} is ${label}`, 'error');
+      if ('Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification('Printer Alert — PrintFlow', {
+            body: `${health.printer || 'Printer'} is ${label}.`,
+          });
+        } catch (_e) {}
+      }
+    }
+    lastHealthState = health.state;
     printerHealthPill.textContent = `Printer: ${label}`;
     if (health.state === 'online') {
       printerHealthPill.style.background = '#f0fdf4';
@@ -495,6 +536,7 @@
               ${job.print_error ? `<button type="button" class="btn btn-secondary btn-sm retry-job-btn" data-token="${escapeHtml(job.token)}">Retry</button>` : ''}
               ${job.status === 'queued' ? `<button type="button" class="btn btn-secondary btn-sm priority-job-btn" data-token="${escapeHtml(job.token)}" title="Bump to front of queue">↑ First</button>` : ''}
               ${['ready', 'completed', 'cancelled'].includes(job.status) ? `<button type="button" class="btn btn-secondary btn-sm reprint-job-btn" data-token="${escapeHtml(job.token)}" title="Clone &amp; reprint this job">Reprint</button>` : ''}
+              ${job.status === 'ready' && job.customer_phone ? `<a class="btn btn-secondary btn-sm" target="_blank" href="https://wa.me/${escapeHtml((job.customer_phone.replace(/\D/g,'').length === 10 ? '91' : '') + job.customer_phone.replace(/\D/g,''))}?text=${encodeURIComponent('Hi ' + job.customer_name + ', your printout (Ticket ' + job.token + ') is READY for pickup!')}" style="border-color:#86efac;color:#166534;">WhatsApp</a>` : ''}
               ${job.output_url ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(job.output_url)}?download=1" title="Download saved printer output PDF">Output</a>` : ''}
               <button type="button" class="btn btn-secondary btn-sm preview-job-btn" data-url="${escapeHtml(job.preview_url)}" data-dl="${escapeHtml(job.download_url)}" data-title="${escapeHtml(job.token + ' — ' + job.original_filename)}">Preview</button>
               <a class="btn btn-secondary btn-sm" href="${escapeHtml(job.download_url)}">PDF</a>
@@ -844,6 +886,306 @@
       }
     });
   }
+
+  // Dark / Light mode toggle (Admin)
+  const adminThemeBtn = document.getElementById('adminThemeBtn');
+  function applyAdminTheme(mode) {
+    document.documentElement.classList.toggle('dark', mode === 'dark');
+    if (adminThemeBtn) adminThemeBtn.textContent = mode === 'dark' ? '☀ Light' : '☾ Dark';
+  }
+  try { applyAdminTheme(localStorage.getItem('printflow_theme') || 'light'); } catch (_e) {}
+  if (adminThemeBtn) {
+    adminThemeBtn.addEventListener('click', () => {
+      const next = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+      try { localStorage.setItem('printflow_theme', next); } catch (_e) {}
+      applyAdminTheme(next);
+    });
+  }
+
+  // Analytics & Reports (offline CSS bar charts)
+  function renderBarChart(containerId, items, formatter) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    if (!items.length) {
+      el.innerHTML = '<div class="hint" style="padding:0.5rem 0;">No data yet.</div>';
+      return;
+    }
+    const maxVal = Math.max(1, ...items.map((x) => x.value));
+    el.innerHTML = items.map((item) => {
+      const pct = Math.max(2, Math.round((item.value / maxVal) * 100));
+      return `
+        <div class="chart-bar-row">
+          <span style="font-weight:700;text-transform:capitalize;">${escapeHtml(item.label)}</span>
+          <div class="chart-bar-track"><div class="chart-bar-fill" style="width:${pct}%;"></div></div>
+          <strong class="tabular" style="text-align:right;">${escapeHtml(formatter(item.value))}</strong>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function loadAnalytics() {
+    try {
+      const [repRes, rzRes] = await Promise.all([
+        fetch('/api/admin/reports'),
+        fetch('/api/payments/razorpay/status'),
+      ]);
+      if (repRes.ok) {
+        const r = await repRes.json();
+        document.getElementById('anTotalOrders').textContent = r.total_orders || 0;
+        document.getElementById('anTotalPages').textContent = r.total_pages_printed || 0;
+        document.getElementById('anRevenue').textContent = `${currency}${Number(r.total_revenue || 0).toFixed(2)}`;
+        document.getElementById('anAvgOrder').textContent = `${currency}${Number(r.average_order_value || 0).toFixed(2)}`;
+
+        renderBarChart('anColorChart', [
+          { label: 'B&W', value: Number(r.bw_revenue || 0) },
+          { label: 'Color', value: Number(r.color_revenue || 0) },
+        ], (v) => `${currency}${v.toFixed(2)}`);
+
+        renderBarChart(
+          'anStatusChart',
+          Object.entries(r.by_status || {}).map(([label, value]) => ({ label, value })),
+          (v) => `${v}`,
+        );
+        renderBarChart(
+          'anPaperChart',
+          Object.entries(r.by_paper_size || {}).map(([label, value]) => ({ label, value })),
+          (v) => `${v}`,
+        );
+      }
+      if (rzRes.ok) {
+        const rz = await rzRes.json();
+        const rzEl = document.getElementById('anRazorpayStatus');
+        if (rzEl) {
+          rzEl.textContent = rz.configured
+            ? `Razorpay: ${rz.mode.toUpperCase()} ready`
+            : 'Razorpay: not configured (.env)';
+        }
+      }
+    } catch (_e) {}
+  }
+  const anRefreshBtn = document.getElementById('anRefreshBtn');
+  if (anRefreshBtn) anRefreshBtn.addEventListener('click', loadAnalytics);
+
+  // Database Backup & Restore
+  async function loadBackups() {
+    const sel = document.getElementById('backupSelect');
+    if (!sel) return;
+    try {
+      const r = await fetch('/api/storage/backups');
+      if (!r.ok) return;
+      const d = await r.json();
+      sel.innerHTML = (d.backups || []).length
+        ? d.backups.map((b) => `<option value="${escapeHtml(b.filename)}">${escapeHtml(b.filename)} (${fmtBytes(b.bytes)})</option>`).join('')
+        : '<option value="">No backups yet</option>';
+    } catch (_e) {}
+  }
+
+  const backupNowBtn = document.getElementById('backupNowBtn');
+  if (backupNowBtn) {
+    backupNowBtn.addEventListener('click', async () => {
+      const r = await fetch('/api/storage/backup', { method: 'POST' });
+      const d = await r.json();
+      if (r.ok) {
+        toast(`Backup created: ${d.backup_file}`);
+        loadBackups();
+        loadHistory();
+      } else {
+        toast(d.error || 'Backup failed', 'error');
+      }
+    });
+  }
+
+  const restoreBackupBtn = document.getElementById('restoreBackupBtn');
+  if (restoreBackupBtn) {
+    restoreBackupBtn.addEventListener('click', async () => {
+      const fname = document.getElementById('backupSelect')?.value || '';
+      if (!fname) { toast('Select a backup first', 'error'); return; }
+      if (!confirm(`Restore database from ${fname}? A safety backup of the current DB will be taken first.`)) return;
+      const r = await fetch('/api/storage/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: fname }),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        toast(`Restored ${d.restored}`);
+        loadQueue(); loadHistory(); loadStorage(); loadBackups();
+      } else {
+        toast(d.error || 'Restore failed', 'error');
+      }
+    });
+  }
+
+  // Coupon / Promo Code Manager
+  async function loadCoupons() {
+    const body = document.getElementById('couponsBody');
+    if (!body) return;
+    try {
+      const r = await fetch('/api/coupons');
+      if (!r.ok) return;
+      const d = await r.json();
+      body.innerHTML = (d.coupons || []).length
+        ? d.coupons.map((c) => `
+          <tr>
+            <td><span class="token-chip">${escapeHtml(c.code)}</span></td>
+            <td>${c.discount_percent > 0 ? c.discount_percent + '%' : ''}${c.discount_percent > 0 && c.discount_fixed > 0 ? ' + ' : ''}${c.discount_fixed > 0 ? currency + c.discount_fixed : ''}</td>
+            <td class="tabular">${c.usage_count || 0}</td>
+            <td><button type="button" class="btn btn-danger btn-sm del-coupon-btn" data-code="${escapeHtml(c.code)}">Delete</button></td>
+          </tr>`).join('')
+        : '<tr><td colspan="4" class="hint" style="padding:0.9rem;text-align:center;">No coupons yet.</td></tr>';
+      body.querySelectorAll('.del-coupon-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await fetch(`/api/coupons/${encodeURIComponent(btn.dataset.code)}`, { method: 'DELETE' });
+          toast(`Deleted coupon ${btn.dataset.code}`);
+          loadCoupons();
+        });
+      });
+    } catch (_e) {}
+  }
+
+  const addCouponBtn = document.getElementById('addCouponBtn');
+  if (addCouponBtn) {
+    addCouponBtn.addEventListener('click', async () => {
+      const code = (document.getElementById('couponCodeInput')?.value || '').trim().toUpperCase();
+      const pct = Number(document.getElementById('couponPctInput')?.value || 0);
+      const fixed = Number(document.getElementById('couponFixedInput')?.value || 0);
+      const r = await fetch('/api/coupons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, discount_percent: pct, discount_fixed: fixed }),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        document.getElementById('couponCodeInput').value = '';
+        toast(`Saved coupon ${d.code}`);
+        loadCoupons();
+      } else {
+        toast(d.error || 'Could not save coupon', 'error');
+      }
+    });
+  }
+
+  // Real-time Server-Sent Events (SSE) auto-push for instant queue refresh
+  if (typeof EventSource !== 'undefined') {
+    let lastSseSig = null;
+    try {
+      const es = new EventSource('/api/events');
+      es.onmessage = (ev) => {
+        try {
+          const d = JSON.parse(ev.data);
+          const sig = `${d.total}:${d.queued}:${d.printing}:${d.ready}:${d.paid}`;
+          if (lastSseSig !== null && sig !== lastSseSig) {
+            loadQueue();
+          }
+          lastSseSig = sig;
+        } catch (_e) {}
+      };
+    } catch (_e) {}
+  }
+
+  // Shop Branding & Custom Branded QR
+  function refreshBrandedPreview() {
+    const img = document.getElementById('brandedQrPreview');
+    if (!img) return;
+    const base = (qrBaseUrl?.value || window.location.origin).replace(/\/+$/, '');
+    const st = (qrStation?.value || 'Counter 1').trim();
+    const target = `${base}/print?station=${encodeURIComponent(st)}`;
+    const name = encodeURIComponent(document.getElementById('brShopName')?.value || '');
+    const color = encodeURIComponent(document.getElementById('brColor')?.value || '#4f46e5');
+    const accent = encodeURIComponent(document.getElementById('brAccent')?.value || '#0f172a');
+    const pattern = encodeURIComponent(document.getElementById('brPattern')?.value || 'rounded');
+    img.src = `/api/qr?url=${encodeURIComponent(target)}&station=${encodeURIComponent(st)}&admin=${encodeURIComponent(adminUser)}&shop_name=${name}&color=${color}&accent=${accent}&pattern=${pattern}&size=8&_t=${Date.now()}`;
+  }
+
+  async function loadBranding() {
+    if (!allowedPanels.has('branding')) return;
+    try {
+      const res = await fetch('/api/saas/branding');
+      if (!res.ok) return;
+      const d = await res.json();
+      if (document.getElementById('brShopName')) document.getElementById('brShopName').value = d.shop_name || '';
+      if (document.getElementById('brTagline')) document.getElementById('brTagline').value = d.tagline || '';
+      if (document.getElementById('brColor')) document.getElementById('brColor').value = d.brand_color || '#4f46e5';
+      if (document.getElementById('brAccent')) document.getElementById('brAccent').value = d.brand_accent || '#0f172a';
+      if (document.getElementById('brPattern')) document.getElementById('brPattern').value = d.qr_pattern || 'rounded';
+      refreshBrandedPreview();
+    } catch (_e) {}
+  }
+
+  const brandingForm = document.getElementById('brandingForm');
+  if (brandingForm) {
+    ['brShopName', 'brColor', 'brAccent', 'brPattern'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('input', refreshBrandedPreview);
+      document.getElementById(id)?.addEventListener('change', refreshBrandedPreview);
+    });
+    brandingForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(brandingForm);
+      const res = await fetch('/api/saas/branding', { method: 'POST', body: fd });
+      const d = await res.json();
+      if (res.ok) {
+        toast('Shop branding & QR design saved!');
+        refreshBrandedPreview();
+        updateQr();
+      } else {
+        toast(d.error || 'Could not save branding', 'error');
+      }
+    });
+  }
+  document.getElementById('brRemoveLogoBtn')?.addEventListener('click', async () => {
+    const res = await fetch('/api/saas/branding', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        brand_shop_name: document.getElementById('brShopName')?.value || '',
+        brand_tagline: document.getElementById('brTagline')?.value || '',
+        brand_color: document.getElementById('brColor')?.value || '#4f46e5',
+        brand_accent: document.getElementById('brAccent')?.value || '#0f172a',
+        qr_pattern: document.getElementById('brPattern')?.value || 'rounded',
+        remove_logo: true,
+      }),
+    });
+    if (res.ok) {
+      toast('Logo removed from QR');
+      refreshBrandedPreview();
+      updateQr();
+    }
+  });
+
+  // Per-Shop Online / Offline Schedule
+  async function loadSchedule() {
+    if (!allowedPanels.has('schedule')) return;
+    try {
+      const res = await fetch('/api/saas/schedule');
+      if (!res.ok) return;
+      const d = await res.json();
+      const en = document.getElementById('shopSchedEnabled');
+      if (en) en.checked = !!d.schedule_enabled;
+      if (document.getElementById('shopOnlineTime')) document.getElementById('shopOnlineTime').value = d.online_time || '09:00';
+      if (document.getElementById('shopOfflineTime')) document.getElementById('shopOfflineTime').value = d.offline_time || '21:00';
+      if (document.getElementById('shopSchedMsg')) document.getElementById('shopSchedMsg').value = d.offline_message || '';
+      const activeDays = new Set(String(d.open_days || '0,1,2,3,4,5,6').split(',').map((s) => s.trim()));
+      document.querySelectorAll('.shop-day-cb').forEach((cb) => {
+        cb.checked = activeDays.has(cb.value);
+      });
+    } catch (_e) {}
+  }
+
+  document.getElementById('saveShopSchedBtn')?.addEventListener('click', async () => {
+    const days = Array.from(document.querySelectorAll('.shop-day-cb:checked')).map((cb) => cb.value);
+    const res = await fetch('/api/saas/schedule', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        schedule_enabled: document.getElementById('shopSchedEnabled')?.checked || false,
+        online_time: document.getElementById('shopOnlineTime')?.value || '09:00',
+        offline_time: document.getElementById('shopOfflineTime')?.value || '21:00',
+        open_days: days,
+        offline_message: document.getElementById('shopSchedMsg')?.value || '',
+      }),
+    });
+    const d = await res.json();
+    if (res.ok) toast('Online / offline schedule saved');
+    else toast(d.error || 'Could not save schedule', 'error');
+  });
 
   updateQr();
   updatePriceSimulator();

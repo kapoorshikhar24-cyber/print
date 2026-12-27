@@ -8,22 +8,30 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/user.css') }}">
+  {% if branding and branding.brand_color %}
+  <style>:root { --primary: {{ branding.brand_color }}; --primary-dark: {{ branding.brand_accent or branding.brand_color }}; }</style>
+  {% endif %}
 </head>
 <body>
   <div class="user-shell">
     <header class="user-header">
       <div class="user-header-top">
         <a class="user-brand" href="{{ url_for('print_portal', station=station) }}">
-          <span class="user-brand-icon" aria-hidden="true">
+          {% if branding and branding.brand_logo_url %}
+          <img src="{{ branding.brand_logo_url }}" alt="{{ branding.shop_name }}" style="width:28px;height:28px;border-radius:8px;object-fit:cover;">
+          {% else %}
+          <span class="user-brand-icon" aria-hidden="true" {% if branding and branding.brand_color %}style="background:{{ branding.brand_color }};"{% endif %}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="6 9 6 2 18 2 18 9"></polyline>
               <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
               <rect x="6" y="14" width="12" height="8"></rect>
             </svg>
           </span>
-          <span>{{ settings.shop_name }}</span>
+          {% endif %}
+          <span>{{ branding.shop_name if branding and branding.shop_name else settings.shop_name }}</span>
         </a>
         <div style="display:flex;align-items:center;gap:0.45rem;">
+          <button type="button" id="userThemeBtn" aria-label="Toggle dark mode" title="Toggle Dark / Light Mode" style="border:1px solid var(--border);background:var(--surface-soft);color:var(--text);border-radius:999px;padding:0.22rem 0.5rem;font-size:0.76rem;cursor:pointer;">☾</button>
           <span id="sessionTimerPill" style="display:none;font-size:0.72rem;font-weight:700;color:#4f46e5;background:#eef2ff;border:1px solid #c7d2fe;padding:0.22rem 0.55rem;border-radius:999px;font-variant-numeric:tabular-nums;" title="Time left in your 15-minute print session">--:--</span>
           <span class="user-station">{{ station }}</span>
         </div>
@@ -61,6 +69,23 @@
   {% block scripts %}{% endblock %}
   <script>
     (function () {
+      // Dark / Light mode toggle
+      const themeBtn = document.getElementById('userThemeBtn');
+      const applyTheme = (mode) => {
+        document.documentElement.classList.toggle('dark', mode === 'dark');
+        if (themeBtn) themeBtn.textContent = mode === 'dark' ? '☀' : '☾';
+      };
+      let savedTheme = 'light';
+      try { savedTheme = localStorage.getItem('printflow_theme') || 'light'; } catch (_e) {}
+      applyTheme(savedTheme);
+      if (themeBtn) {
+        themeBtn.addEventListener('click', () => {
+          const next = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+          try { localStorage.setItem('printflow_theme', next); } catch (_e) {}
+          applyTheme(next);
+        });
+      }
+
       const STORAGE_KEY = 'printflow_user_wizard';
       const stepNum = {{ (step or 0) | int }};
       const stationName = {{ station | tojson }};

@@ -100,9 +100,11 @@ def api_print_estimate():
 
 @ext_bp.route("/api/coupons", methods=["GET", "POST"])
 def api_coupons():
+    from routes.saas_routes import require_panel_access
+    err = require_panel_access("coupons")
+    if err:
+        return err
     pf = _get_app_helpers()
-    if not pf.is_admin_authed():
-        return jsonify({"error": "Admin login required."}), 401
     db = pf.get_db()
     if request.method == "GET":
         rows = db.execute("SELECT * FROM coupons ORDER BY created_at DESC").fetchall()
@@ -146,9 +148,11 @@ def api_coupons():
 
 @ext_bp.route("/api/coupons/<code>", methods=["DELETE"])
 def api_coupon_delete(code: str):
+    from routes.saas_routes import require_panel_access
+    err = require_panel_access("coupons")
+    if err:
+        return err
     pf = _get_app_helpers()
-    if not pf.is_admin_authed():
-        return jsonify({"error": "Admin login required."}), 401
     db = pf.get_db()
     db.execute("DELETE FROM coupons WHERE code = ?", (code.strip().upper(),))
     db.commit()
@@ -177,11 +181,15 @@ def api_coupon_validate():
 @ext_bp.route("/api/admin/reports")
 def api_admin_reports():
     """Business & operational analytics report (supports ?days=7|30|0)."""
+    from routes.saas_routes import require_panel_access
+    err = require_panel_access("analytics")
+    if err:
+        return err
     pf = _get_app_helpers()
-    if not pf.is_admin_authed():
-        return jsonify({"error": "Admin login required."}), 401
     db = pf.get_db()
-    rows = db.execute("SELECT * FROM print_jobs ORDER BY id DESC").fetchall()
+    t_clauses, t_params = pf.tenant_sql_clause()
+    t_where = f"WHERE {' AND '.join(t_clauses)}" if t_clauses else ""
+    rows = db.execute(f"SELECT * FROM print_jobs {t_where} ORDER BY id DESC", t_params).fetchall()
 
     total_orders = len(rows)
     non_cancelled = [r for r in rows if r["status"] != "cancelled"]
@@ -218,11 +226,15 @@ def api_admin_reports():
 
 @ext_bp.route("/api/admin/reports/export.csv")
 def api_admin_reports_csv():
+    from routes.saas_routes import require_panel_access
+    err = require_panel_access("analytics")
+    if err:
+        return err
     pf = _get_app_helpers()
-    if not pf.is_admin_authed():
-        return jsonify({"error": "Admin login required."}), 401
     db = pf.get_db()
-    rows = db.execute("SELECT * FROM print_jobs ORDER BY id DESC").fetchall()
+    t_clauses, t_params = pf.tenant_sql_clause()
+    t_where = f"WHERE {' AND '.join(t_clauses)}" if t_clauses else ""
+    rows = db.execute(f"SELECT * FROM print_jobs {t_where} ORDER BY id DESC", t_params).fetchall()
 
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -251,14 +263,62 @@ def api_admin_reports_csv():
 
 @ext_bp.route("/api/storage/backup", methods=["POST"])
 def api_storage_backup():
+    from routes.saas_routes import require_panel_access
+    err = require_panel_access("history")
+    if err:
+        return err
     pf = _get_app_helpers()
-    if not pf.is_admin_authed():
-        return jsonify({"error": "Admin login required."}), 401
     res = backup_sqlite_db(pf.DB_PATH, config.BACKUP_DIR, keep_last=14)
     db = pf.get_db()
     pf.log_print_event(db, "SYSTEM", "backup", f"Created DB backup {res['backup_file']} ({res['bytes']} bytes)")
     db.commit()
     return jsonify(res)
+
+
+@ext_bp.route("/api/storage/backups")
+def api_storage_backups_list():
+    from routes.saas_routes import require_panel_access
+    err = require_panel_access("history")
+    if err:
+        return err
+    pf = _get_app_helpers()
+    bdir = config.BACKUP_DIR
+    items = []
+    if bdir.exists():
+        for p in sorted(bdir.glob("printflow_backup_*.db"), key=lambda x: x.stat().st_mtime, reverse=True):
+            items.append({
+                "filename": p.name,
+                "bytes": p.stat().st_size,
+                "created_at": datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).isoformat(),
+            })
+    return jsonify({"backups": items})
+
+
+@ext_bp.route("/api/storage/restore", methods=["POST"])
+def api_storage_restore():
+    from routes.saas_routes import require_panel_access
+    err = require_panel_access("history")
+    if err:
+        return err
+    pf = _get_app_helpers()
+    payload = request.get_json(silent=True) or {}
+    fname = str(payload.get("filename") or "").strip()
+    if not fname or "/" in fname or "\\" in fname or not fname.endswith(".db"):
+        return jsonify({"error": "Invalid backup filename."}), 400
+    src = (config.BACKUP_DIR / fname).resolve()
+    if not src.exists() or src.parent != config.BACKUP_DIR.resolve():
+        return jsonify({"error": "Backup file not found."}), 404
+
+    # Snapshot current DB before restoring for safety
+    backup_sqlite_db(pf.DB_PATH, config.BACKUP_DIR, keep_last=14)
+    src_conn = sqlite3.connect(src)
+    dst_conn = sqlite3.connect(pf.DB_PATH)
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+    return jsonify({"ok": True, "restored": fname})
 
 
 @ext_bp.route("/api/queue/emergency-stop", methods=["POST"])
@@ -280,27 +340,46 @@ def api_queue_emergency_stop():
 
 @ext_bp.route("/api/events")
 def api_events_sse():
-    """Real-time Server-Sent Events (SSE) queue status heartbeat."""
+    """Real-time Server-Sent Events (SSE) queue status push."""
     pf = _get_app_helpers()
     db_path = pf.DB_PATH
+    once = request.args.get("once") == "1"
 
-    def event_stream():
+    def _snapshot() -> dict[str, Any]:
         conn = sqlite3.connect(db_path)
         try:
             row = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END),0), "
                 "COALESCE(SUM(CASE WHEN status='printing' THEN 1 ELSE 0 END),0), "
-                "COALESCE(SUM(CASE WHEN status='ready' THEN 1 ELSE 0 END),0) FROM print_jobs"
+                "COALESCE(SUM(CASE WHEN status='ready' THEN 1 ELSE 0 END),0), "
+                "COALESCE(SUM(CASE WHEN payment_status='paid' THEN 1 ELSE 0 END),0) FROM print_jobs"
             ).fetchone()
-            payload = {
+            return {
                 "total": row[0],
                 "queued": row[1],
                 "printing": row[2],
                 "ready": row[3],
-                "ts": datetime.now(timezone.utc).isoformat(),
+                "paid": row[4],
             }
-            yield f"data: {json.dumps(payload)}\n\n"
+        except Exception:
+            return {"total": 0, "queued": 0, "printing": 0, "ready": 0, "paid": 0}
         finally:
             conn.close()
+
+    def event_stream():
+        snap = _snapshot()
+        snap["ts"] = datetime.now(timezone.utc).isoformat()
+        yield f"data: {json.dumps(snap)}\n\n"
+        if once:
+            return
+        last_sig = (snap["total"], snap["queued"], snap["printing"], snap["ready"], snap["paid"])
+        for _ in range(15):  # ~30s stream, browser EventSource auto-reconnects cleanly
+            time.sleep(2.0)
+            cur = _snapshot()
+            sig = (cur["total"], cur["queued"], cur["printing"], cur["ready"], cur["paid"])
+            if sig != last_sig:
+                last_sig = sig
+                cur["ts"] = datetime.now(timezone.utc).isoformat()
+                yield f"data: {json.dumps(cur)}\n\n"
 
     return Response(stream_with_context(event_stream()), mimetype="text/event-stream")

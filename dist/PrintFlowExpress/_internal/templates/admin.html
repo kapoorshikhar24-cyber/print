@@ -53,9 +53,18 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           <span>History &amp; Storage</span>
         </button>
+
+        <button type="button" class="sb-link" data-panel="analytics">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+          <span>Analytics</span>
+        </button>
       </nav>
 
       <div class="sb-footer">
+        <a class="sb-link" href="{{ url_for('saas.superadmin_dashboard') }}">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Super Admin SaaS</span>
+        </a>
         <a class="sb-link" href="{{ url_for('print_portal') }}" target="_blank">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           <span>Open User Flow</span>
@@ -75,6 +84,7 @@
           <p id="pageSub">Monitor incoming jobs, preview PDFs, and trigger printing on this computer.</p>
         </div>
         <div class="topbar-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="adminThemeBtn" title="Toggle Dark / Light Mode">☾ Dark</button>
           <span class="btn btn-secondary btn-sm" id="printerHealthPill" data-goto="printer" style="cursor:pointer;" title="Live Windows printer health">Printer: …</span>
           <button type="button" class="btn btn-secondary btn-sm" id="soundToggleBtn" title="Toggle sound alerts for new jobs &amp; errors">Alerts: ON</button>
           <button type="button" class="btn btn-secondary btn-sm" id="pauseQueueBtn" title="Pause or resume automated printing">Pause Queue</button>
@@ -483,13 +493,39 @@
           <div class="card" style="margin-bottom: 1.15rem;">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Disk Cleanup</h2>
-                <p class="card-sub">Remove expired drafts, old finished jobs, and orphaned files from disk.</p>
+                <h2 class="card-title">Disk Cleanup &amp; Database Backup</h2>
+                <p class="card-sub">Remove expired files, or create &amp; restore online SQLite backups.</p>
               </div>
               <div class="btn-row">
+                <button type="button" class="btn btn-primary btn-sm" id="backupNowBtn">Backup Now</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="cleanupOldBtn">Clean Expired Files</button>
                 <button type="button" class="btn btn-danger btn-sm" id="clearFinishedBtn">Clear Completed/Cancelled Jobs</button>
               </div>
+            </div>
+            <div style="display:flex;gap:0.6rem;align-items:center;flex-wrap:wrap;padding-top:0.5rem;border-top:1px solid var(--border);">
+              <select id="backupSelect" style="max-width:300px;"><option value="">No backups yet</option></select>
+              <button type="button" class="btn btn-secondary btn-sm" id="restoreBackupBtn">Restore Selected Backup</button>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom: 1.15rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Promo / Coupon Codes</h2>
+                <p class="card-sub">Create percentage or fixed discount codes customers can apply at checkout.</p>
+              </div>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr auto; align-items: end; margin-bottom: 0.9rem;">
+              <div class="field"><label for="couponCodeInput">Code</label><input type="text" id="couponCodeInput" placeholder="e.g. STUDENT10"></div>
+              <div class="field"><label for="couponPctInput">% Discount</label><input type="number" id="couponPctInput" min="0" max="100" step="1" value="10"></div>
+              <div class="field"><label for="couponFixedInput">Fixed Discount</label><input type="number" id="couponFixedInput" min="0" step="1" value="0"></div>
+              <button type="button" class="btn btn-primary" id="addCouponBtn">Add Coupon</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Code</th><th>Discount</th><th>Used</th><th>Action</th></tr></thead>
+                <tbody id="couponsBody"><tr><td colspan="4" class="hint" style="padding:0.9rem;text-align:center;">No coupons yet.</td></tr></tbody>
+              </table>
             </div>
           </div>
 
@@ -517,6 +553,63 @@
                 </tbody>
               </table>
             </div>
+          </div>
+        </section>
+
+        <!-- PANEL 6: ANALYTICS & REPORTS -->
+        <section class="panel" id="panel-analytics">
+          <div class="kpi-grid" style="margin-bottom: 1.15rem;">
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Total Orders</span></div>
+              <div class="kpi-value tabular" id="anTotalOrders">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Pages Printed</span></div>
+              <div class="kpi-value tabular kpi-accent-info" id="anTotalPages">0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Total Revenue</span></div>
+              <div class="kpi-value tabular kpi-accent-primary" id="anRevenue">₹0.00</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>Avg Order Value</span></div>
+              <div class="kpi-value tabular kpi-accent-ok" id="anAvgOrder">₹0.00</div>
+            </div>
+          </div>
+
+          <div class="split-grid" style="margin-bottom: 1.15rem;">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">B&amp;W vs Color Revenue</h2>
+                  <p class="card-sub">Live breakdown excluding cancelled orders.</p>
+                </div>
+                <a class="btn btn-primary btn-sm" href="/api/admin/reports/export.csv">Export CSV</a>
+              </div>
+              <div class="chart-bars" id="anColorChart"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Orders by Status</h2>
+                  <p class="card-sub">Distribution across the print lifecycle.</p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="anRefreshBtn">Refresh</button>
+              </div>
+              <div class="chart-bars" id="anStatusChart"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Paper Size Distribution</h2>
+                <p class="card-sub">Count of orders per paper size (A4, A3, Letter, Legal).</p>
+              </div>
+              <span class="hint" id="anRazorpayStatus">Razorpay: checking…</span>
+            </div>
+            <div class="chart-bars" id="anPaperChart"></div>
           </div>
         </section>
       </div>

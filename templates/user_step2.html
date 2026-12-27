@@ -47,7 +47,7 @@
     <strong style="font-size:0.92rem;color:#0f172a;">Select area to print</strong>
     <span id="cropDims" style="font-size:0.75rem;color:#64748b;font-weight:600;">Drag corners</span>
   </div>
-  <div style="font-size:0.78rem;color:#475569;margin-bottom:0.6rem;">Drag the 4 corners to frame only the document you want scanned &amp; printed.</div>
+  <div style="font-size:0.78rem;color:#475569;margin-bottom:0.6rem;">Drag any of the <strong>4 corners freely in any direction</strong> to match a slanted document — we'll automatically straighten it to a flat PDF.</div>
   <div style="position:relative;width:100%;background:#0f172a;border-radius:10px;overflow:hidden;touch-action:none;text-align:center;">
     <canvas id="cropCanvas" style="display:block;width:100%;height:auto;max-height:380px;margin:0 auto;touch-action:none;cursor:crosshair;"></canvas>
   </div>
@@ -61,7 +61,7 @@
     <button type="button" class="btn-u btn-u-back" id="cropResetBtn" style="min-height:40px;font-size:0.82rem;padding:0 0.75rem;">Full Image</button>
     <button type="button" class="btn-u btn-u-back" id="cropCancelBtn" style="min-height:40px;font-size:0.82rem;padding:0 0.75rem;">Cancel</button>
   </div>
-  <button type="button" class="btn-u btn-u-primary" id="cropConfirmBtn" style="width:100%;margin-top:0.65rem;min-height:46px;font-size:0.95rem;">Crop &amp; Upload Selected Area →</button>
+  <button type="button" class="btn-u btn-u-primary" id="cropConfirmBtn" style="width:100%;margin-top:0.65rem;min-height:46px;font-size:0.95rem;">Crop, Straighten &amp; Upload →</button>
 </div>
 {% endblock %}
 
@@ -195,7 +195,7 @@
       .catch(() => {});
   }
 
-  async function uploadFile(file, skipCrop = false) {
+  async function uploadFile(file, skipCrop = false, cropCorners = null) {
     alertBox.classList.remove('show');
     if (!file) return;
     const allowed = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
@@ -215,12 +215,15 @@
     uploadZone.hidden = true;
     fileCard.hidden = false;
     fileName.textContent = file.name;
-    fileMeta.textContent = lowName.endsWith('.pdf') ? 'Uploading & reading pages…' : 'Converting cropped image to PDF…';
+    fileMeta.textContent = lowName.endsWith('.pdf') ? 'Uploading & reading pages…' : 'Straightening & converting image to PDF…';
     nextBtn.disabled = true;
 
     const fd = new FormData();
     fd.append('file', file);
     fd.append('station', station);
+    if (cropCorners && cropCorners.length === 4) {
+      fd.append('crop_corners', JSON.stringify(cropCorners));
+    }
 
     try {
       const res = await fetch('/api/draft/upload', { method: 'POST', body: fd });
@@ -247,7 +250,7 @@
     }
   }
 
-  // Interactive Canvas Image Cropper (touch + mouse)
+  // Free 4-Corner Perspective Quad Cropper (touch + mouse, supports slanted documents!)
   const cropCard = document.getElementById('cropCard');
   const cropCanvas = document.getElementById('cropCanvas');
   const cropDims = document.getElementById('cropDims');
@@ -256,10 +259,16 @@
   let cropImg = null;
   let cropRotation = 0; // 0, 90, 180, 270
   let cropFilter = 'none'; // 'none', 'bw', 'contrast'
-  let cropRect = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 }; // normalized 0..1
-  let dragMode = null; // 'nw','ne','sw','se','move'
+  // 4 independent normalized corner points: TL, TR, BR, BL
+  let quad = [
+    { x: 0.06, y: 0.06 },
+    { x: 0.94, y: 0.06 },
+    { x: 0.94, y: 0.94 },
+    { x: 0.06, y: 0.94 },
+  ];
+  let dragIdx = -1; // 0..3 for corner, 4 for dragging whole quad
   let dragStart = null;
-  let startRect = null;
+  let startQuad = null;
 
   function applyScannerFilter(canvasEl) {
     if (cropFilter === 'none') return;
@@ -323,58 +332,75 @@
     cropCtx.drawImage(rotated, 0, 0, cw, ch);
     applyScannerFilter(cropCanvas);
 
-    const rx = cropRect.x * cw;
-    const ry = cropRect.y * ch;
-    const rw = cropRect.w * cw;
-    const rh = cropRect.h * ch;
+    const pts = quad.map((p) => ({ x: p.x * cw, y: p.y * ch }));
 
-    // Dim outside area
-    cropCtx.fillStyle = 'rgba(15, 23, 42, 0.56)';
-    cropCtx.fillRect(0, 0, cw, ry);
-    cropCtx.fillRect(0, ry + rh, cw, ch - (ry + rh));
-    cropCtx.fillRect(0, ry, rx, rh);
-    cropCtx.fillRect(rx + rw, ry, cw - (rx + rw), rh);
+    // Dim everything outside the 4-point polygon using evenodd fill rule
+    cropCtx.save();
+    cropCtx.beginPath();
+    cropCtx.rect(0, 0, cw, ch);
+    cropCtx.moveTo(pts[0].x, pts[0].y);
+    cropCtx.lineTo(pts[1].x, pts[1].y);
+    cropCtx.lineTo(pts[2].x, pts[2].y);
+    cropCtx.lineTo(pts[3].x, pts[3].y);
+    cropCtx.closePath();
+    cropCtx.fillStyle = 'rgba(15, 23, 42, 0.58)';
+    cropCtx.fill('evenodd');
+    cropCtx.restore();
 
-    // Selection border + subtle rule-of-thirds grid
+    // Free slanted polygon border
+    cropCtx.beginPath();
+    cropCtx.moveTo(pts[0].x, pts[0].y);
+    cropCtx.lineTo(pts[1].x, pts[1].y);
+    cropCtx.lineTo(pts[2].x, pts[2].y);
+    cropCtx.lineTo(pts[3].x, pts[3].y);
+    cropCtx.closePath();
     cropCtx.strokeStyle = '#ffffff';
-    cropCtx.lineWidth = 2.5;
-    cropCtx.strokeRect(rx, ry, rw, rh);
+    cropCtx.lineWidth = 2.6;
+    cropCtx.stroke();
 
-    cropCtx.strokeStyle = 'rgba(255,255,255,0.35)';
-    cropCtx.lineWidth = 1;
-    for (let i = 1; i <= 2; i++) {
-      cropCtx.beginPath();
-      cropCtx.moveTo(rx + (rw * i) / 3, ry);
-      cropCtx.lineTo(rx + (rw * i) / 3, ry + rh);
-      cropCtx.moveTo(rx, ry + (rh * i) / 3);
-      cropCtx.lineTo(rx + rw, ry + (rh * i) / 3);
-      cropCtx.stroke();
-    }
-
-    // 4 Corner handles
-    const hs = Math.max(12, Math.round(cw * 0.032));
-    const corners = [
-      [rx, ry], [rx + rw, ry], [rx, ry + rh], [rx + rw, ry + rh],
-    ];
+    // 4 Corner handles (freely draggable in any direction)
+    const hr = Math.max(9, Math.round(cw * 0.025));
     cropCtx.fillStyle = '#4f46e5';
     cropCtx.strokeStyle = '#ffffff';
     cropCtx.lineWidth = 2.5;
-    for (const [cx, cy] of corners) {
+    for (const pt of pts) {
       cropCtx.beginPath();
-      cropCtx.arc(cx, cy, hs / 1.5, 0, Math.PI * 2);
+      cropCtx.arc(pt.x, pt.y, hr, 0, Math.PI * 2);
       cropCtx.fill();
       cropCtx.stroke();
     }
 
-    const outW = Math.round(cropRect.w * rotated.width);
-    const outH = Math.round(cropRect.h * rotated.height);
-    cropDims.textContent = `${outW} × ${outH} px`;
+    const edgeW = Math.max(
+      Math.hypot((quad[1].x - quad[0].x) * rotated.width, (quad[1].y - quad[0].y) * rotated.height),
+      Math.hypot((quad[2].x - quad[3].x) * rotated.width, (quad[2].y - quad[3].y) * rotated.height),
+    );
+    const edgeH = Math.max(
+      Math.hypot((quad[3].x - quad[0].x) * rotated.width, (quad[3].y - quad[0].y) * rotated.height),
+      Math.hypot((quad[2].x - quad[1].x) * rotated.width, (quad[2].y - quad[1].y) * rotated.height),
+    );
+    cropDims.textContent = `${Math.round(edgeW)} × ${Math.round(edgeH)} px`;
+  }
+
+  function pointInQuad(pt, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y;
+      const xj = poly[j].x, yj = poly[j].y;
+      const intersect = ((yi > pt.y) !== (yj > pt.y)) && (pt.x < (xj - xi) * (pt.y - yi) / ((yj - yi) || 1e-9) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
   }
 
   function openImageCropper(file) {
     cropFile = file;
     cropRotation = 0;
-    cropRect = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
+    quad = [
+      { x: 0.06, y: 0.06 },
+      { x: 0.94, y: 0.06 },
+      { x: 0.94, y: 0.94 },
+      { x: 0.06, y: 0.94 },
+    ];
     const reader = new FileReader();
     reader.onload = (ev) => {
       const img = new Image();
@@ -395,75 +421,77 @@
   function canvasPoint(e) {
     const r = cropCanvas.getBoundingClientRect();
     return {
-      x: (e.clientX - r.left) / r.width,
-      y: (e.clientY - r.top) / r.height,
+      x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
     };
   }
 
   cropCanvas.addEventListener('pointerdown', (e) => {
     if (!cropImg) return;
     const p = canvasPoint(e);
-    const tol = 0.065;
-    const { x, y, w, h } = cropRect;
-    const near = (ax, ay) => Math.hypot(p.x - ax, p.y - ay) < tol;
-    if (near(x, y)) dragMode = 'nw';
-    else if (near(x + w, y)) dragMode = 'ne';
-    else if (near(x, y + h)) dragMode = 'sw';
-    else if (near(x + w, y + h)) dragMode = 'se';
-    else if (p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h) dragMode = 'move';
-    else dragMode = null;
-
-    if (dragMode) {
+    const tol = 0.075;
+    dragIdx = -1;
+    let best = tol;
+    for (let i = 0; i < 4; i++) {
+      const dist = Math.hypot(p.x - quad[i].x, p.y - quad[i].y);
+      if (dist < best) {
+        best = dist;
+        dragIdx = i;
+      }
+    }
+    if (dragIdx === -1 && pointInQuad(p, quad)) {
+      dragIdx = 4; // move entire quad
+    }
+    if (dragIdx !== -1) {
       e.preventDefault();
       cropCanvas.setPointerCapture(e.pointerId);
       dragStart = p;
-      startRect = { ...cropRect };
+      startQuad = quad.map((pt) => ({ ...pt }));
     }
   });
 
   cropCanvas.addEventListener('pointermove', (e) => {
-    if (!dragMode || !dragStart) return;
+    if (dragIdx === -1 || !dragStart) return;
     e.preventDefault();
     const p = canvasPoint(e);
-    const dx = p.x - dragStart.x;
-    const dy = p.y - dragStart.y;
-    const minSz = 0.08;
-    let { x, y, w, h } = startRect;
-
-    if (dragMode === 'move') {
-      x = Math.max(0, Math.min(1 - w, x + dx));
-      y = Math.max(0, Math.min(1 - h, y + dy));
-    } else if (dragMode === 'nw') {
-      const nx = Math.max(0, Math.min(x + w - minSz, x + dx));
-      const ny = Math.max(0, Math.min(y + h - minSz, y + dy));
-      w += x - nx; h += y - ny; x = nx; y = ny;
-    } else if (dragMode === 'ne') {
-      const ny = Math.max(0, Math.min(y + h - minSz, y + dy));
-      w = Math.max(minSz, Math.min(1 - x, w + dx));
-      h += y - ny; y = ny;
-    } else if (dragMode === 'sw') {
-      const nx = Math.max(0, Math.min(x + w - minSz, x + dx));
-      w += x - nx; x = nx;
-      h = Math.max(minSz, Math.min(1 - y, h + dy));
-    } else if (dragMode === 'se') {
-      w = Math.max(minSz, Math.min(1 - x, w + dx));
-      h = Math.max(minSz, Math.min(1 - y, h + dy));
+    if (dragIdx >= 0 && dragIdx <= 3) {
+      // Free drag in ANY direction for slanted edges!
+      quad[dragIdx] = { x: p.x, y: p.y };
+    } else if (dragIdx === 4) {
+      const dx = p.x - dragStart.x;
+      const dy = p.y - dragStart.y;
+      const minX = Math.min(...startQuad.map((q) => q.x));
+      const maxX = Math.max(...startQuad.map((q) => q.x));
+      const minY = Math.min(...startQuad.map((q) => q.y));
+      const maxY = Math.max(...startQuad.map((q) => q.y));
+      const cdx = Math.max(-minX, Math.min(1 - maxX, dx));
+      const cdy = Math.max(-minY, Math.min(1 - maxY, dy));
+      quad = startQuad.map((q) => ({ x: q.x + cdx, y: q.y + cdy }));
     }
-    cropRect = { x, y, w, h };
     renderCrop();
   });
 
-  const endDrag = () => { dragMode = null; dragStart = null; };
+  const endDrag = () => { dragIdx = -1; dragStart = null; };
   cropCanvas.addEventListener('pointerup', endDrag);
   cropCanvas.addEventListener('pointercancel', endDrag);
 
   document.getElementById('cropRotateBtn').addEventListener('click', () => {
     cropRotation = (cropRotation + 90) % 360;
-    cropRect = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
+    quad = [
+      { x: 0.06, y: 0.06 },
+      { x: 0.94, y: 0.06 },
+      { x: 0.94, y: 0.94 },
+      { x: 0.06, y: 0.94 },
+    ];
     renderCrop();
   });
   document.getElementById('cropResetBtn').addEventListener('click', () => {
-    cropRect = { x: 0, y: 0, w: 1, h: 1 };
+    quad = [
+      { x: 0, y: 0 },
+      { x: 1, y: 0 },
+      { x: 1, y: 1 },
+      { x: 0, y: 1 },
+    ];
     renderCrop();
   });
   document.getElementById('cropCancelBtn').addEventListener('click', () => {
@@ -475,29 +503,17 @@
   document.getElementById('cropConfirmBtn').addEventListener('click', () => {
     if (!cropImg || !cropFile) return;
     const rotated = getRotatedCanvas();
-    const sx = Math.round(cropRect.x * rotated.width);
-    const sy = Math.round(cropRect.y * rotated.height);
-    const sw = Math.max(1, Math.round(cropRect.w * rotated.width));
-    const sh = Math.max(1, Math.round(cropRect.h * rotated.height));
-
-    const out = document.createElement('canvas');
-    out.width = sw;
-    out.height = sh;
-    const outCtx = out.getContext('2d');
-    outCtx.fillStyle = '#ffffff';
-    outCtx.fillRect(0, 0, sw, sh);
-    outCtx.drawImage(rotated, sx, sy, sw, sh, 0, 0, sw, sh);
-    applyScannerFilter(out);
-
+    applyScannerFilter(rotated);
+    const cornersSnapshot = quad.map((pt) => ({ x: pt.x, y: pt.y }));
     const stem = cropFile.name.replace(/\.[^.]+$/, '') || 'scan';
-    out.toBlob((blob) => {
+    rotated.toBlob((blob) => {
       if (!blob) {
-        showErr('Could not crop image.');
+        showErr('Could not process image.');
         return;
       }
-      const croppedFile = new File([blob], `${stem}.jpg`, { type: 'image/jpeg' });
-      uploadFile(croppedFile, true);
-    }, 'image/jpeg', 0.92);
+      const processedFile = new File([blob], `${stem}.jpg`, { type: 'image/jpeg' });
+      uploadFile(processedFile, true, cornersSnapshot);
+    }, 'image/jpeg', 0.94);
   });
 
   uploadZone.addEventListener('click', () => pdfFile.click());

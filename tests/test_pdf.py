@@ -43,3 +43,22 @@ def test_reject_invalid_pdf(tmp_path):
     fs = FileStorage(stream=io.BytesIO(b"not a pdf"), filename="bad.pdf")
     with pytest.raises(ValueError):
         save_uploaded_as_pdf(fs, tmp_path / "bad.pdf")
+
+
+def test_perspective_slanted_crop_to_pdf(tmp_path):
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 500), (240, 240, 240)).save(buf, format="JPEG")
+    buf.seek(0)
+    fs = FileStorage(stream=buf, filename="slanted.jpg")
+    corners = [
+        {"x": 0.15, "y": 0.08},  # TL
+        {"x": 0.90, "y": 0.14},  # TR
+        {"x": 0.82, "y": 0.92},  # BR
+        {"x": 0.08, "y": 0.86},  # BL
+    ]
+    dest = tmp_path / "deskewed.pdf"
+    name, size, pages = save_uploaded_as_pdf(fs, dest, crop_corners=corners)
+    assert name == "slanted.pdf"
+    assert size > 0
+    assert pages == 1
+    assert dest.read_bytes().startswith(b"%PDF-")

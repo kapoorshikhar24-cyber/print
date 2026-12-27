@@ -320,25 +320,73 @@
     .cta-banner h2 { margin: 0 0 0.5rem; font-size: clamp(1.5rem, 3vw, 2rem); letter-spacing: -0.02em; }
     .cta-banner p { margin: 0 auto 1.4rem; max-width: 520px; color: rgba(255,255,255,0.82); }
 
-    footer {
-      border-top: 1px solid var(--border);
-      padding: 1.5rem 0 2rem;
-      color: var(--soft);
-      font-size: 0.85rem;
+    /* Multi-column SaaS footer */
+    .site-footer {
+      background: #0b1120;
+      color: #cbd5e1;
+      padding: 3.2rem 0 1.6rem;
+      margin-top: 1rem;
+    }
+    .footer-grid {
+      display: grid;
+      grid-template-columns: 1.6fr 1fr 1fr 1fr;
+      gap: 2rem;
+      padding-bottom: 2.2rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .footer-brand-desc {
+      margin: 0.75rem 0 1rem;
+      font-size: 0.88rem;
+      color: #94a3b8;
+      max-width: 300px;
+      line-height: 1.55;
+    }
+    .footer-col h4 {
+      margin: 0 0 0.8rem;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #f8fafc;
+    }
+    .footer-col a, .footer-col span {
+      display: block;
+      margin-bottom: 0.5rem;
+      font-size: 0.87rem;
+      color: #94a3b8;
+      text-decoration: none;
+    }
+    .footer-col a:hover { color: #fff; }
+    .footer-bottom {
+      padding-top: 1.3rem;
       display: flex;
       justify-content: space-between;
+      align-items: center;
       flex-wrap: wrap;
       gap: 0.75rem;
+      font-size: 0.82rem;
+      color: #64748b;
+    }
+    .footer-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.12);
+      color: #34d399;
+      font-size: 0.78rem;
+      font-weight: 600;
     }
 
     @media (max-width: 900px) {
       .hero-grid { grid-template-columns: 1fr; }
       .feat-grid { grid-template-columns: 1fr 1fr; }
       .steps-grid, .rate-grid { grid-template-columns: 1fr 1fr; }
+      .footer-grid { grid-template-columns: 1fr 1fr; }
       .nav-links { display: none; }
     }
     @media (max-width: 560px) {
-      .feat-grid, .steps-grid, .rate-grid { grid-template-columns: 1fr; }
+      .feat-grid, .steps-grid, .rate-grid, .footer-grid { grid-template-columns: 1fr; }
       .hero { padding: 2.5rem 0; }
     }
   </style>
@@ -516,11 +564,57 @@
     </div>
   </section>
 
-  <div class="wrap">
-    <footer>
-      <span><strong>{{ settings.shop_name }}</strong> — {{ settings.tagline }}</span>
-      <span>Powered by PrintFlow Express SaaS Platform</span>
-    </footer>
-  </div>
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <a class="brand" href="{{ url_for('index') }}" style="color:#fff;">
+            <span class="brand-icon" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 6 2 18 2 18 9"></polyline>
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+                <rect x="6" y="14" width="12" height="8"></rect>
+              </svg>
+            </span>
+            <span>{{ settings.shop_name }}</span>
+          </a>
+          <p class="footer-brand-desc">{{ settings.tagline }}. Automated QR printing, silent spooler confirmation, and multi-station SaaS control.</p>
+          <span class="footer-status">
+            <span class="dot"></span>
+            {{ 'All print counters open' if settings.shop_open == '1' else 'Orders temporarily paused' }}
+          </span>
+        </div>
+
+        <div class="footer-col">
+          <h4>Platform</h4>
+          <a href="{{ url_for('print_portal') }}">Start Print Request</a>
+          <a href="#features">Features</a>
+          <a href="#how-it-works">How It Works</a>
+          <a href="#pricing">Live Pricing</a>
+        </div>
+
+        <div class="footer-col">
+          <h4>Operations</h4>
+          <a href="{{ url_for('admin_login') }}">Sign In</a>
+          <span>Silent Windows Printing</span>
+          <span>Remote Print Agents</span>
+          <span>Fixed Station QRs</span>
+        </div>
+
+        <div class="footer-col">
+          <h4>Security</h4>
+          <span>Role-Based Access Control</span>
+          <span>15-Min Customer Tokens</span>
+          <span>HMAC Webhook Verification</span>
+          <span>Audit Logs &amp; DB Backups</span>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>© {{ settings.shop_name }} — Powered by PrintFlow Express SaaS</span>
+        <span>Built for fast, unattended print shops</span>
+      </div>
+    </div>
+  </footer>
 </body>
 </html>

@@ -7,6 +7,7 @@
     pricing: ['Pricing & Shop Settings', 'Configure shop branding, print rates, finishing fees, and preview sample totals live.'],
     printer: ['Printer Setup & Security', 'Choose the connected printer, toggle auto-print, and manage Admin PIN protection.'],
     history: ['Print History & Storage', 'Review confirmed print logs, view saved output files, and manage disk cleanup.'],
+    analytics: ['Analytics & Reports', 'Visual revenue breakdown, order distribution, and one-click CSV export.'],
   };
 
   const toastEl = document.getElementById('toast');
@@ -40,6 +41,11 @@
     if (name === 'history') {
       loadStorage();
       loadHistory();
+      loadBackups();
+      loadCoupons();
+    }
+    if (name === 'analytics') {
+      loadAnalytics();
     }
     try { localStorage.setItem('printflow_admin_tab', name); } catch (_e) {}
   }
@@ -98,7 +104,203 @@
   });
 
   printPosterBtn.addEventListener('click', () => {
-    updateQr();
+    // Dark / Light mode toggle (Admin)
+  const adminThemeBtn = document.getElementById('adminThemeBtn');
+  function applyAdminTheme(mode) {
+    document.documentElement.classList.toggle('dark', mode === 'dark');
+    if (adminThemeBtn) adminThemeBtn.textContent = mode === 'dark' ? '☀ Light' : '☾ Dark';
+  }
+  try { applyAdminTheme(localStorage.getItem('printflow_theme') || 'light'); } catch (_e) {}
+  if (adminThemeBtn) {
+    adminThemeBtn.addEventListener('click', () => {
+      const next = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+      try { localStorage.setItem('printflow_theme', next); } catch (_e) {}
+      applyAdminTheme(next);
+    });
+  }
+
+  // Analytics & Reports (offline CSS bar charts)
+  function renderBarChart(containerId, items, formatter) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    if (!items.length) {
+      el.innerHTML = '<div class="hint" style="padding:0.5rem 0;">No data yet.</div>';
+      return;
+    }
+    const maxVal = Math.max(1, ...items.map((x) => x.value));
+    el.innerHTML = items.map((item) => {
+      const pct = Math.max(2, Math.round((item.value / maxVal) * 100));
+      return `
+        <div class="chart-bar-row">
+          <span style="font-weight:700;text-transform:capitalize;">${escapeHtml(item.label)}</span>
+          <div class="chart-bar-track"><div class="chart-bar-fill" style="width:${pct}%;"></div></div>
+          <strong class="tabular" style="text-align:right;">${escapeHtml(formatter(item.value))}</strong>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function loadAnalytics() {
+    try {
+      const [repRes, rzRes] = await Promise.all([
+        fetch('/api/admin/reports'),
+        fetch('/api/payments/razorpay/status'),
+      ]);
+      if (repRes.ok) {
+        const r = await repRes.json();
+        document.getElementById('anTotalOrders').textContent = r.total_orders || 0;
+        document.getElementById('anTotalPages').textContent = r.total_pages_printed || 0;
+        document.getElementById('anRevenue').textContent = `${currency}${Number(r.total_revenue || 0).toFixed(2)}`;
+        document.getElementById('anAvgOrder').textContent = `${currency}${Number(r.average_order_value || 0).toFixed(2)}`;
+
+        renderBarChart('anColorChart', [
+          { label: 'B&W', value: Number(r.bw_revenue || 0) },
+          { label: 'Color', value: Number(r.color_revenue || 0) },
+        ], (v) => `${currency}${v.toFixed(2)}`);
+
+        renderBarChart(
+          'anStatusChart',
+          Object.entries(r.by_status || {}).map(([label, value]) => ({ label, value })),
+          (v) => `${v}`,
+        );
+        renderBarChart(
+          'anPaperChart',
+          Object.entries(r.by_paper_size || {}).map(([label, value]) => ({ label, value })),
+          (v) => `${v}`,
+        );
+      }
+      if (rzRes.ok) {
+        const rz = await rzRes.json();
+        const rzEl = document.getElementById('anRazorpayStatus');
+        if (rzEl) {
+          rzEl.textContent = rz.configured
+            ? `Razorpay: ${rz.mode.toUpperCase()} ready`
+            : 'Razorpay: not configured (.env)';
+        }
+      }
+    } catch (_e) {}
+  }
+  const anRefreshBtn = document.getElementById('anRefreshBtn');
+  if (anRefreshBtn) anRefreshBtn.addEventListener('click', loadAnalytics);
+
+  // Database Backup & Restore
+  async function loadBackups() {
+    const sel = document.getElementById('backupSelect');
+    if (!sel) return;
+    try {
+      const r = await fetch('/api/storage/backups');
+      if (!r.ok) return;
+      const d = await r.json();
+      sel.innerHTML = (d.backups || []).length
+        ? d.backups.map((b) => `<option value="${escapeHtml(b.filename)}">${escapeHtml(b.filename)} (${fmtBytes(b.bytes)})</option>`).join('')
+        : '<option value="">No backups yet</option>';
+    } catch (_e) {}
+  }
+
+  const backupNowBtn = document.getElementById('backupNowBtn');
+  if (backupNowBtn) {
+    backupNowBtn.addEventListener('click', async () => {
+      const r = await fetch('/api/storage/backup', { method: 'POST' });
+      const d = await r.json();
+      if (r.ok) {
+        toast(`Backup created: ${d.backup_file}`);
+        loadBackups();
+        loadHistory();
+      } else {
+        toast(d.error || 'Backup failed', 'error');
+      }
+    });
+  }
+
+  const restoreBackupBtn = document.getElementById('restoreBackupBtn');
+  if (restoreBackupBtn) {
+    restoreBackupBtn.addEventListener('click', async () => {
+      const fname = document.getElementById('backupSelect')?.value || '';
+      if (!fname) { toast('Select a backup first', 'error'); return; }
+      if (!confirm(`Restore database from ${fname}? A safety backup of the current DB will be taken first.`)) return;
+      const r = await fetch('/api/storage/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: fname }),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        toast(`Restored ${d.restored}`);
+        loadQueue(); loadHistory(); loadStorage(); loadBackups();
+      } else {
+        toast(d.error || 'Restore failed', 'error');
+      }
+    });
+  }
+
+  // Coupon / Promo Code Manager
+  async function loadCoupons() {
+    const body = document.getElementById('couponsBody');
+    if (!body) return;
+    try {
+      const r = await fetch('/api/coupons');
+      if (!r.ok) return;
+      const d = await r.json();
+      body.innerHTML = (d.coupons || []).length
+        ? d.coupons.map((c) => `
+          <tr>
+            <td><span class="token-chip">${escapeHtml(c.code)}</span></td>
+            <td>${c.discount_percent > 0 ? c.discount_percent + '%' : ''}${c.discount_percent > 0 && c.discount_fixed > 0 ? ' + ' : ''}${c.discount_fixed > 0 ? currency + c.discount_fixed : ''}</td>
+            <td class="tabular">${c.usage_count || 0}</td>
+            <td><button type="button" class="btn btn-danger btn-sm del-coupon-btn" data-code="${escapeHtml(c.code)}">Delete</button></td>
+          </tr>`).join('')
+        : '<tr><td colspan="4" class="hint" style="padding:0.9rem;text-align:center;">No coupons yet.</td></tr>';
+      body.querySelectorAll('.del-coupon-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await fetch(`/api/coupons/${encodeURIComponent(btn.dataset.code)}`, { method: 'DELETE' });
+          toast(`Deleted coupon ${btn.dataset.code}`);
+          loadCoupons();
+        });
+      });
+    } catch (_e) {}
+  }
+
+  const addCouponBtn = document.getElementById('addCouponBtn');
+  if (addCouponBtn) {
+    addCouponBtn.addEventListener('click', async () => {
+      const code = (document.getElementById('couponCodeInput')?.value || '').trim().toUpperCase();
+      const pct = Number(document.getElementById('couponPctInput')?.value || 0);
+      const fixed = Number(document.getElementById('couponFixedInput')?.value || 0);
+      const r = await fetch('/api/coupons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, discount_percent: pct, discount_fixed: fixed }),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        document.getElementById('couponCodeInput').value = '';
+        toast(`Saved coupon ${d.code}`);
+        loadCoupons();
+      } else {
+        toast(d.error || 'Could not save coupon', 'error');
+      }
+    });
+  }
+
+  // Real-time Server-Sent Events (SSE) auto-push for instant queue refresh
+  if (typeof EventSource !== 'undefined') {
+    let lastSseSig = null;
+    try {
+      const es = new EventSource('/api/events');
+      es.onmessage = (ev) => {
+        try {
+          const d = JSON.parse(ev.data);
+          const sig = `${d.total}:${d.queued}:${d.printing}:${d.ready}:${d.paid}`;
+          if (lastSseSig !== null && sig !== lastSseSig) {
+            loadQueue();
+          }
+          lastSseSig = sig;
+        } catch (_e) {}
+      };
+    } catch (_e) {}
+  }
+
+  updateQr();
     window.print();
   });
 
@@ -843,6 +1045,202 @@
         loadQueue();
       }
     });
+  }
+
+  // Dark / Light mode toggle (Admin)
+  const adminThemeBtn = document.getElementById('adminThemeBtn');
+  function applyAdminTheme(mode) {
+    document.documentElement.classList.toggle('dark', mode === 'dark');
+    if (adminThemeBtn) adminThemeBtn.textContent = mode === 'dark' ? '☀ Light' : '☾ Dark';
+  }
+  try { applyAdminTheme(localStorage.getItem('printflow_theme') || 'light'); } catch (_e) {}
+  if (adminThemeBtn) {
+    adminThemeBtn.addEventListener('click', () => {
+      const next = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+      try { localStorage.setItem('printflow_theme', next); } catch (_e) {}
+      applyAdminTheme(next);
+    });
+  }
+
+  // Analytics & Reports (offline CSS bar charts)
+  function renderBarChart(containerId, items, formatter) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    if (!items.length) {
+      el.innerHTML = '<div class="hint" style="padding:0.5rem 0;">No data yet.</div>';
+      return;
+    }
+    const maxVal = Math.max(1, ...items.map((x) => x.value));
+    el.innerHTML = items.map((item) => {
+      const pct = Math.max(2, Math.round((item.value / maxVal) * 100));
+      return `
+        <div class="chart-bar-row">
+          <span style="font-weight:700;text-transform:capitalize;">${escapeHtml(item.label)}</span>
+          <div class="chart-bar-track"><div class="chart-bar-fill" style="width:${pct}%;"></div></div>
+          <strong class="tabular" style="text-align:right;">${escapeHtml(formatter(item.value))}</strong>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function loadAnalytics() {
+    try {
+      const [repRes, rzRes] = await Promise.all([
+        fetch('/api/admin/reports'),
+        fetch('/api/payments/razorpay/status'),
+      ]);
+      if (repRes.ok) {
+        const r = await repRes.json();
+        document.getElementById('anTotalOrders').textContent = r.total_orders || 0;
+        document.getElementById('anTotalPages').textContent = r.total_pages_printed || 0;
+        document.getElementById('anRevenue').textContent = `${currency}${Number(r.total_revenue || 0).toFixed(2)}`;
+        document.getElementById('anAvgOrder').textContent = `${currency}${Number(r.average_order_value || 0).toFixed(2)}`;
+
+        renderBarChart('anColorChart', [
+          { label: 'B&W', value: Number(r.bw_revenue || 0) },
+          { label: 'Color', value: Number(r.color_revenue || 0) },
+        ], (v) => `${currency}${v.toFixed(2)}`);
+
+        renderBarChart(
+          'anStatusChart',
+          Object.entries(r.by_status || {}).map(([label, value]) => ({ label, value })),
+          (v) => `${v}`,
+        );
+        renderBarChart(
+          'anPaperChart',
+          Object.entries(r.by_paper_size || {}).map(([label, value]) => ({ label, value })),
+          (v) => `${v}`,
+        );
+      }
+      if (rzRes.ok) {
+        const rz = await rzRes.json();
+        const rzEl = document.getElementById('anRazorpayStatus');
+        if (rzEl) {
+          rzEl.textContent = rz.configured
+            ? `Razorpay: ${rz.mode.toUpperCase()} ready`
+            : 'Razorpay: not configured (.env)';
+        }
+      }
+    } catch (_e) {}
+  }
+  const anRefreshBtn = document.getElementById('anRefreshBtn');
+  if (anRefreshBtn) anRefreshBtn.addEventListener('click', loadAnalytics);
+
+  // Database Backup & Restore
+  async function loadBackups() {
+    const sel = document.getElementById('backupSelect');
+    if (!sel) return;
+    try {
+      const r = await fetch('/api/storage/backups');
+      if (!r.ok) return;
+      const d = await r.json();
+      sel.innerHTML = (d.backups || []).length
+        ? d.backups.map((b) => `<option value="${escapeHtml(b.filename)}">${escapeHtml(b.filename)} (${fmtBytes(b.bytes)})</option>`).join('')
+        : '<option value="">No backups yet</option>';
+    } catch (_e) {}
+  }
+
+  const backupNowBtn = document.getElementById('backupNowBtn');
+  if (backupNowBtn) {
+    backupNowBtn.addEventListener('click', async () => {
+      const r = await fetch('/api/storage/backup', { method: 'POST' });
+      const d = await r.json();
+      if (r.ok) {
+        toast(`Backup created: ${d.backup_file}`);
+        loadBackups();
+        loadHistory();
+      } else {
+        toast(d.error || 'Backup failed', 'error');
+      }
+    });
+  }
+
+  const restoreBackupBtn = document.getElementById('restoreBackupBtn');
+  if (restoreBackupBtn) {
+    restoreBackupBtn.addEventListener('click', async () => {
+      const fname = document.getElementById('backupSelect')?.value || '';
+      if (!fname) { toast('Select a backup first', 'error'); return; }
+      if (!confirm(`Restore database from ${fname}? A safety backup of the current DB will be taken first.`)) return;
+      const r = await fetch('/api/storage/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: fname }),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        toast(`Restored ${d.restored}`);
+        loadQueue(); loadHistory(); loadStorage(); loadBackups();
+      } else {
+        toast(d.error || 'Restore failed', 'error');
+      }
+    });
+  }
+
+  // Coupon / Promo Code Manager
+  async function loadCoupons() {
+    const body = document.getElementById('couponsBody');
+    if (!body) return;
+    try {
+      const r = await fetch('/api/coupons');
+      if (!r.ok) return;
+      const d = await r.json();
+      body.innerHTML = (d.coupons || []).length
+        ? d.coupons.map((c) => `
+          <tr>
+            <td><span class="token-chip">${escapeHtml(c.code)}</span></td>
+            <td>${c.discount_percent > 0 ? c.discount_percent + '%' : ''}${c.discount_percent > 0 && c.discount_fixed > 0 ? ' + ' : ''}${c.discount_fixed > 0 ? currency + c.discount_fixed : ''}</td>
+            <td class="tabular">${c.usage_count || 0}</td>
+            <td><button type="button" class="btn btn-danger btn-sm del-coupon-btn" data-code="${escapeHtml(c.code)}">Delete</button></td>
+          </tr>`).join('')
+        : '<tr><td colspan="4" class="hint" style="padding:0.9rem;text-align:center;">No coupons yet.</td></tr>';
+      body.querySelectorAll('.del-coupon-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await fetch(`/api/coupons/${encodeURIComponent(btn.dataset.code)}`, { method: 'DELETE' });
+          toast(`Deleted coupon ${btn.dataset.code}`);
+          loadCoupons();
+        });
+      });
+    } catch (_e) {}
+  }
+
+  const addCouponBtn = document.getElementById('addCouponBtn');
+  if (addCouponBtn) {
+    addCouponBtn.addEventListener('click', async () => {
+      const code = (document.getElementById('couponCodeInput')?.value || '').trim().toUpperCase();
+      const pct = Number(document.getElementById('couponPctInput')?.value || 0);
+      const fixed = Number(document.getElementById('couponFixedInput')?.value || 0);
+      const r = await fetch('/api/coupons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, discount_percent: pct, discount_fixed: fixed }),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        document.getElementById('couponCodeInput').value = '';
+        toast(`Saved coupon ${d.code}`);
+        loadCoupons();
+      } else {
+        toast(d.error || 'Could not save coupon', 'error');
+      }
+    });
+  }
+
+  // Real-time Server-Sent Events (SSE) auto-push for instant queue refresh
+  if (typeof EventSource !== 'undefined') {
+    let lastSseSig = null;
+    try {
+      const es = new EventSource('/api/events');
+      es.onmessage = (ev) => {
+        try {
+          const d = JSON.parse(ev.data);
+          const sig = `${d.total}:${d.queued}:${d.printing}:${d.ready}:${d.paid}`;
+          if (lastSseSig !== null && sig !== lastSseSig) {
+            loadQueue();
+          }
+          lastSseSig = sig;
+        } catch (_e) {}
+      };
+    } catch (_e) {}
   }
 
   updateQr();

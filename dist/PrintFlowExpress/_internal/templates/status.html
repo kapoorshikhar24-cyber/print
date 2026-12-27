@@ -47,7 +47,7 @@
   <span class="total-amt">{{ settings.currency }}{{ "%.2f"|format(job.estimated_cost) }}</span>
 </div>
 
-{% if settings.upi_id and job.payment_status != 'paid' and job.status != 'cancelled' %}
+{% if settings.qr_payment_enabled == '1' and settings.upi_id and job.payment_status != 'paid' and job.status != 'cancelled' %}
 <div id="upiPayBox" style="margin-top:0.9rem;padding:1rem;border-radius:14px;background:#f0fdfa;border:1.5px solid #99f6e4;text-align:center;">
   <div style="font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#0f766e;">Pay via UPI</div>
   <img src="{{ url_for('api_job_upi_qr', token=job.token) }}" alt="UPI Payment QR" style="width:168px;height:168px;margin:0.65rem auto;display:block;border-radius:10px;background:#fff;padding:6px;border:1px solid #cbd5e1;">

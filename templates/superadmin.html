@@ -11,6 +11,7 @@
 </head>
 <body>
   <div class="admin-shell">
+    <!-- Sidebar -->
     <aside class="sidebar">
       <a class="sb-brand" href="{{ url_for('saas.superadmin_dashboard') }}">
         <span class="sb-logo">SA</span>
@@ -19,139 +20,322 @@
           <div class="sb-brand-tag">SaaS Control Plane</div>
         </span>
       </a>
-      <nav class="sb-nav">
-        <a class="sb-link active" href="{{ url_for('saas.superadmin_dashboard') }}"><span>Admins &amp; Stations</span></a>
-        <a class="sb-link" href="{{ url_for('admin_dashboard') }}"><span>← Operator Queue</span></a>
-        <a class="sb-link" href="{{ url_for('index') }}" target="_blank"><span>Landing Page</span></a>
+
+      <nav class="sb-nav" aria-label="Super Admin sections">
+        <button type="button" class="sb-link active" data-sa-tab="overview">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          <span>Overview</span>
+        </button>
+        <button type="button" class="sb-link" data-sa-tab="admins">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Admins</span>
+          <span class="sb-badge tabular" id="saBadgeAdmins">0</span>
+        </button>
+        <button type="button" class="sb-link" data-sa-tab="subusers">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M6 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/></svg>
+          <span>Sub-Users</span>
+          <span class="sb-badge tabular" id="saBadgeSubs">0</span>
+        </button>
+        <button type="button" class="sb-link" data-sa-tab="stations">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+          <span>Fixed QR Stations</span>
+          <span class="sb-badge tabular" id="saBadgeStations">0</span>
+        </button>
+        <button type="button" class="sb-link" data-sa-tab="logs">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span>System Logs</span>
+        </button>
       </nav>
+
+      <div class="sb-footer">
+        <a class="sb-link" href="{{ url_for('admin_dashboard') }}">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>Operator Queue</span>
+        </a>
+        <a class="sb-link" href="{{ url_for('index') }}" target="_blank">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          <span>Landing Page</span>
+        </a>
+        <div class="sb-status">
+          <span class="live-dot"></span>
+          <span>Super Admin Active</span>
+        </div>
+      </div>
     </aside>
 
+    <!-- Main Area -->
     <div class="main-area">
       <header class="topbar">
         <div>
-          <h1>SaaS Super Admin Console</h1>
-          <p>Onboard admins, manage fixed permanent station QRs, assign sub-users, and control QR payments.</p>
+          <h1 id="saTitle">Platform Overview</h1>
+          <p id="saSub">Global settings, fixed station QR governance, and tenant oversight.</p>
         </div>
         <div class="topbar-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="saThemeBtn" title="Toggle Dark / Light Mode">☾ Dark</button>
           <button type="button" class="btn btn-secondary btn-sm" onclick="loadAll()">Refresh</button>
+          <form method="POST" action="{{ url_for('admin_logout') }}" style="display:inline;margin:0;">
+            <button type="submit" class="btn btn-danger btn-sm">Sign Out</button>
+          </form>
         </div>
       </header>
 
       <div class="content">
-        <!-- Global QR & Payment Controls -->
-        <div class="card" style="margin-bottom: 1.25rem;">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">Global Fixed QR &amp; Payment Settings</h2>
-              <p class="card-sub">QR Payment is <strong>OFF by default</strong>. Only Super Admin can turn it ON.</p>
-            </div>
+        <!-- KPI Row (always visible) -->
+        <div class="kpi-grid" style="margin-bottom: 1.35rem;">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Onboarded Admins</span></div>
+            <div class="kpi-value tabular kpi-accent-primary" id="kpiAdmins">0</div>
+            <div class="hint" id="kpiAdminsSub">0 active</div>
           </div>
-          <div class="form-grid" style="grid-template-columns: 1.5fr 1fr 1fr auto; align-items: end;">
-            <div class="field">
-              <label for="qrBaseUrl">Fixed QR Base URL (never changes)</label>
-              <input type="url" id="qrBaseUrl" value="{{ default_base_url }}" placeholder="https://print.yourshop.com">
-            </div>
-            <div class="field">
-              <label>QR Payment (Default OFF)</label>
-              <label class="switch"><input type="checkbox" id="qrPayEnabled" {{ 'checked' if settings.qr_payment_enabled == '1' else '' }}><span class="slider"></span></label>
-            </div>
-            <div class="field">
-              <label>Hold Until Paid</label>
-              <label class="switch"><input type="checkbox" id="holdUntilPaid" {{ 'checked' if settings.require_payment_before_print == '1' else '' }}><span class="slider"></span></label>
-            </div>
-            <button type="button" class="btn btn-primary" id="saveSaasSettingsBtn">Save Settings</button>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Sub-Users</span></div>
+            <div class="kpi-value tabular kpi-accent-info" id="kpiSubs">0</div>
+            <div class="hint">Assigned operators</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Fixed Stations</span></div>
+            <div class="kpi-value tabular" id="kpiStations">0</div>
+            <div class="hint" id="kpiStationsSub">0 online</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>QR Payment Mode</span></div>
+            <div class="kpi-value" id="kpiQrPay" style="font-size:1.35rem;">OFF</div>
+            <div class="hint" id="kpiHoldSub">Manual pay at counter</div>
           </div>
         </div>
 
-        <div class="split-grid" style="margin-bottom: 1.25rem;">
-          <!-- Admin Onboarding -->
+        <!-- PANEL 1: OVERVIEW & GLOBAL SETTINGS -->
+        <section class="panel active" id="sa-panel-overview">
           <div class="card">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Onboard Admin</h2>
-                <p class="card-sub">Create new shop admins and deactivate any admin ID anytime.</p>
+                <h2 class="card-title">Global Fixed QR &amp; Payment Governance</h2>
+                <p class="card-sub">QR Payment is <strong>OFF by default</strong>. Only Super Admin can turn it ON globally.</p>
               </div>
             </div>
-            <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr auto; align-items: end; margin-bottom: 1rem;">
-              <div class="field"><label>Username</label><input type="text" id="newAdminUser" placeholder="shop-north"></div>
-              <div class="field"><label>Display Name</label><input type="text" id="newAdminName" placeholder="North Branch"></div>
-              <div class="field"><label>Password</label><input type="password" id="newAdminPass" placeholder="Min 4 chars"></div>
-              <button type="button" class="btn btn-primary" id="addAdminBtn">Add</button>
+            <div class="form-grid" style="grid-template-columns: 1.6fr 1fr 1fr; align-items: end; margin-bottom: 1.1rem;">
+              <div class="field">
+                <label for="qrBaseUrl">Fixed QR Base URL (locked for all stations)</label>
+                <input type="url" id="qrBaseUrl" value="{{ default_base_url }}" placeholder="https://print.yourshop.com">
+                <span class="hint">Use your custom domain, Cloudflare Tunnel URL, or static LAN IP.</span>
+              </div>
+              <div class="toggle-card">
+                <div>
+                  <div style="font-weight:700;font-size:0.9rem;">QR Payment</div>
+                  <div class="hint">Show UPI QR on tickets</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="qrPayEnabled" {{ 'checked' if settings.qr_payment_enabled == '1' else '' }}><span class="slider"></span></label>
+              </div>
+              <div class="toggle-card">
+                <div>
+                  <div style="font-weight:700;font-size:0.9rem;">Hold Until Paid</div>
+                  <div class="hint">Wait for Mark Paid</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="holdUntilPaid" {{ 'checked' if settings.require_payment_before_print == '1' else '' }}><span class="slider"></span></label>
+              </div>
             </div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Admin</th><th>Status</th><th>Action</th></tr></thead>
-                <tbody id="adminsBody"><tr><td colspan="3" class="hint" style="padding:1rem;text-align:center;">Loading…</td></tr></tbody>
-              </table>
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary" id="saveSaasSettingsBtn">Save Global Settings</button>
+              <button type="button" class="btn btn-secondary" data-sa-goto="admins">Manage Admins →</button>
+              <button type="button" class="btn btn-secondary" data-sa-goto="stations">Manage Stations →</button>
             </div>
           </div>
 
-          <!-- Sub-Users -->
+          <div class="card" style="margin-top:1.15rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Global Website Online / Offline Schedule &amp; Sign-Up Policy</h2>
+                <p class="card-sub">Automatically take the customer QR portal offline outside these hours across all shops.</p>
+              </div>
+              <label class="switch" title="Auto-approve new shop sign-ups">
+                <input type="checkbox" id="autoApproveSignups" {{ 'checked' if settings.auto_approve_signups == '1' else '' }}>
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="hint" style="margin-bottom:0.9rem;">Toggle above: <strong>Auto-Approve New Shop Sign-Ups</strong> (OFF = requires manual approval in Admins tab).</div>
+            <div class="form-grid" style="grid-template-columns: auto 1fr 1fr 1.6fr; align-items: end; margin-bottom: 0.9rem;">
+              <div class="field">
+                <label>Enable Schedule</label>
+                <label class="switch"><input type="checkbox" id="globalSchedEnabled" {{ 'checked' if settings.global_schedule_enabled == '1' else '' }}><span class="slider"></span></label>
+              </div>
+              <div class="field"><label for="globalOnlineTime">Online From</label><input type="time" id="globalOnlineTime" value="{{ settings.global_online_time or '00:00' }}"></div>
+              <div class="field"><label for="globalOfflineTime">Offline At</label><input type="time" id="globalOfflineTime" value="{{ settings.global_offline_time or '23:59' }}"></div>
+              <div class="field"><label for="globalOfflineMsg">Offline Message</label><input type="text" id="globalOfflineMsg" value="{{ settings.global_offline_message or '' }}" placeholder="Closed outside operating hours."></div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary" id="saveGlobalSchedBtn">Save Schedule &amp; Sign-Up Policy</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANEL 2: ADMINS -->
+        <section class="panel" id="sa-panel-admins">
           <div class="card">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Sub-Users (Operators)</h2>
-                <p class="card-sub">Admins can create sub-users and assign them to sub-stations.</p>
+                <h2 class="card-title">Onboard &amp; Govern Admins</h2>
+                <p class="card-sub">Create new shop admin accounts or deactivate any admin ID to immediately pause their counters and sub-users.</p>
               </div>
             </div>
-            <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr auto; align-items: end; margin-bottom: 1rem;">
-              <div class="field"><label>Username</label><input type="text" id="newSubUser" placeholder="op-desk1"></div>
-              <div class="field"><label>Password</label><input type="password" id="newSubPass" placeholder="Min 4 chars"></div>
-              <div class="field"><label>Assign Station</label><select id="newSubStation"><option value="">Unassigned</option></select></div>
-              <button type="button" class="btn btn-primary" id="addSubUserBtn">Add</button>
+            <div class="form-grid" style="grid-template-columns: repeat(3, 1fr); gap: 0.85rem; margin-bottom: 0.85rem;">
+              <div class="field"><label for="newAdminName">Shop / Display Name *</label><input type="text" id="newAdminName" placeholder="e.g. North Branch Print"></div>
+              <div class="field"><label for="newAdminUser">Username (for login) *</label><input type="text" id="newAdminUser" placeholder="e.g. north_admin"></div>
+              <div class="field"><label for="newAdminPass">Password (for login) *</label><input type="password" id="newAdminPass" placeholder="Min 4 chars"></div>
+              <div class="field"><label for="newAdminPhone">Mobile Number</label><input type="tel" id="newAdminPhone" placeholder="e.g. 9876543210"></div>
+              <div class="field"><label for="newAdminEmail">Email</label><input type="email" id="newAdminEmail" placeholder="owner@shop.com"></div>
+              <div class="field"><label for="newAdminAddress">Shop Address</label><input type="text" id="newAdminAddress" placeholder="Full shop address"></div>
+            </div>
+            <div class="btn-row" style="margin-bottom: 1.15rem; align-items: center;">
+              <button type="button" class="btn btn-primary" id="addAdminBtn">+ Create Admin</button>
+              <span class="hint">The admin signs in at <strong>/admin/login</strong> using the exact same username and password.</span>
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Sub-User</th><th>Parent Admin</th><th>Station</th></tr></thead>
-                <tbody id="subUsersBody"><tr><td colspan="3" class="hint" style="padding:1rem;text-align:center;">Loading…</td></tr></tbody>
+                <thead><tr><th>Admin Account</th><th>Status</th><th>Allowed Panels (Super Admin Control)</th><th>Action</th></tr></thead>
+                <tbody id="adminsBody"><tr><td colspan="4" class="hint" style="padding:1.5rem;text-align:center;">Loading…</td></tr></tbody>
               </table>
             </div>
           </div>
-        </div>
+        </section>
 
-        <!-- Fixed Sub-Stations & Permanent QR -->
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">Fixed Station QR Codes &amp; Sub-Servers</h2>
-              <p class="card-sub">Each station has one permanent <code>/s/&lt;slug&gt;</code> QR URL. Enable <em>Require Heartbeat</em> so scanning shows <strong>Counter Inactive</strong> whenever that station's server stops.</p>
+        <!-- PANEL 3: SUB-USERS -->
+        <section class="panel" id="sa-panel-subusers">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Sub-Users &amp; Operators Oversight</h2>
+                <p class="card-sub">View every sub-user across all admins, create new operators, and assign them to sub-stations.</p>
+              </div>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr 1fr auto; align-items: end; margin-bottom: 1.15rem;">
+              <div class="field"><label for="newSubUser">Username</label><input type="text" id="newSubUser" placeholder="op-desk1"></div>
+              <div class="field"><label for="newSubPass">Password</label><input type="password" id="newSubPass" placeholder="Min 4 chars"></div>
+              <div class="field"><label for="newSubParent">Parent Admin</label><input type="text" id="newSubParent" value="admin" placeholder="admin"></div>
+              <div class="field"><label for="newSubStation">Assign Station</label><select id="newSubStation"><option value="">Unassigned</option></select></div>
+              <button type="button" class="btn btn-primary" id="addSubUserBtn">+ Add Sub-User</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Sub-User</th><th>Parent Admin</th><th>Assigned Station</th><th>Status</th></tr></thead>
+                <tbody id="subUsersBody"><tr><td colspan="4" class="hint" style="padding:1.5rem;text-align:center;">Loading…</td></tr></tbody>
+              </table>
             </div>
           </div>
-          <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr 1fr auto; align-items: end; margin-bottom: 1.1rem;">
-            <div class="field"><label>Station Name</label><input type="text" id="stName" placeholder="Counter 1"></div>
-            <div class="field"><label>Fixed Slug</label><input type="text" id="stSlug" placeholder="counter-1"></div>
-            <div class="field"><label>Owner Admin</label><input type="text" id="stOwner" value="admin"></div>
-            <div class="field"><label>Require Heartbeat</label><label class="switch"><input type="checkbox" id="stReqHb" checked><span class="slider"></span></label></div>
-            <button type="button" class="btn btn-primary" id="addStationBtn">Create Station</button>
+        </section>
+
+        <!-- PANEL 4: FIXED STATIONS -->
+        <section class="panel" id="sa-panel-stations">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Fixed Station QR Codes &amp; Sub-Servers</h2>
+                <p class="card-sub">Each station keeps one permanent <code>/s/&lt;slug&gt;</code> QR URL. Enable <em>Require Heartbeat</em> so scanning shows <strong>Counter Inactive</strong> if the station's server stops.</p>
+              </div>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1.1fr 1fr 1fr auto auto; align-items: end; margin-bottom: 1.2rem;">
+              <div class="field"><label for="stName">Station Name</label><input type="text" id="stName" placeholder="Counter 1"></div>
+              <div class="field"><label for="stSlug">Fixed Slug</label><input type="text" id="stSlug" placeholder="counter-1"></div>
+              <div class="field"><label for="stOwner">Owner Admin</label><input type="text" id="stOwner" value="admin"></div>
+              <div class="field"><label>Heartbeat</label><label class="switch"><input type="checkbox" id="stReqHb" checked><span class="slider"></span></label></div>
+              <button type="button" class="btn btn-primary" id="addStationBtn">+ Create Station</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>QR</th>
+                    <th>Station &amp; Permanent URL</th>
+                    <th>Owner / Sub-User</th>
+                    <th>Health</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="stationsBody"><tr><td colspan="5" class="hint" style="padding:1.5rem;text-align:center;">Loading…</td></tr></tbody>
+              </table>
+            </div>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>QR</th>
-                  <th>Station &amp; Permanent Link</th>
-                  <th>Admin / Sub-User</th>
-                  <th>Server Health</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody id="stationsBody"><tr><td colspan="5" class="hint" style="padding:1.2rem;text-align:center;">Loading…</td></tr></tbody>
-            </table>
+        </section>
+
+        <!-- PANEL 5: SYSTEM & AUDIT LOGS -->
+        <section class="panel" id="sa-panel-logs">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">System &amp; Audit Logs</h2>
+                <p class="card-sub">Every admin creation, deletion, login, sign-out, permission update, and print event.</p>
+              </div>
+              <div style="display:flex;gap:0.5rem;align-items:center;">
+                <input type="text" id="saLogsSearch" placeholder="Search user, event, detail…" style="width:240px;height:38px;padding:0 0.75rem;">
+                <button type="button" class="btn btn-secondary btn-sm" id="saLogsRefreshBtn">Refresh</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Actor / Token</th>
+                    <th>Event</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="saLogsBody"><tr><td colspan="4" class="hint" style="padding:1.5rem;text-align:center;">Open this tab to load logs…</td></tr></tbody>
+              </table>
+            </div>
           </div>
-        </div>
+        </section>
       </div>
     </div>
   </div>
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script>
     const toastEl = document.getElementById('toast');
+    let toastTimer = null;
     function toast(msg, kind = 'success') {
       toastEl.textContent = msg;
       toastEl.className = `toast show ${kind}`;
-      setTimeout(() => { toastEl.className = 'toast'; }, 2800);
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 2800);
     }
     const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+    // Theme toggle
+    const saThemeBtn = document.getElementById('saThemeBtn');
+    function applyTheme(mode) {
+      document.documentElement.classList.toggle('dark', mode === 'dark');
+      saThemeBtn.textContent = mode === 'dark' ? '☀ Light' : '☾ Dark';
+    }
+    try { applyTheme(localStorage.getItem('printflow_theme') || 'light'); } catch (_e) {}
+    saThemeBtn.addEventListener('click', () => {
+      const next = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+      try { localStorage.setItem('printflow_theme', next); } catch (_e) {}
+      applyTheme(next);
+    });
+
+    // Tab navigation
+    const tabMeta = {
+      overview: ['Platform Overview', 'Global settings, fixed station QR governance, and tenant oversight.'],
+      admins: ['Admin Onboarding', 'Create, monitor, activate, deactivate, or delete shop admin accounts.'],
+      subusers: ['Sub-Users & Operators', 'Full oversight of every operator account across all admins.'],
+      stations: ['Fixed QR Stations', 'Permanent /s/<slug> QR links with live sub-server heartbeat protection.'],
+      logs: ['System & Audit Logs', 'Real-time log of logins, sign-ups, deletions, permissions, and print activity.'],
+    };
+    function switchTab(name) {
+      if (!tabMeta[name]) return;
+      document.querySelectorAll('.sb-link[data-sa-tab]').forEach((el) => el.classList.toggle('active', el.dataset.saTab === name));
+      document.querySelectorAll('.panel[id^="sa-panel-"]').forEach((el) => el.classList.toggle('active', el.id === `sa-panel-${name}`));
+      document.getElementById('saTitle').textContent = tabMeta[name][0];
+      document.getElementById('saSub').textContent = tabMeta[name][1];
+      if (name === 'logs') loadSaLogs();
+    }
+    document.querySelectorAll('[data-sa-tab]').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.saTab)));
+    document.querySelectorAll('[data-sa-goto]').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.saGoto)));
+
+    async function copyLink(url) {
+      try { await navigator.clipboard.writeText(url); toast('Fixed QR link copied'); }
+      catch (_e) { toast(url); }
+    }
 
     async function loadAll() {
       const [adRes, suRes, stRes] = await Promise.all([
@@ -163,32 +347,85 @@
       const su = await suRes.json();
       const st = await stRes.json();
 
-      document.getElementById('adminsBody').innerHTML = (ad.admins || []).length
-        ? ad.admins.map((a) => `
+      const admins = ad.admins || [];
+      const subs = su.sub_users || [];
+      const stations = st.stations || [];
+
+      // Update KPIs & badges
+      const activeAdmins = admins.filter((a) => a.is_active).length;
+      const aliveStations = stations.filter((s) => s.alive).length;
+      document.getElementById('kpiAdmins').textContent = admins.length;
+      document.getElementById('kpiAdminsSub').textContent = `${activeAdmins} active`;
+      document.getElementById('kpiSubs').textContent = subs.length;
+      document.getElementById('kpiStations').textContent = stations.length;
+      document.getElementById('kpiStationsSub').textContent = `${aliveStations} active`;
+      document.getElementById('saBadgeAdmins').textContent = admins.length;
+      document.getElementById('saBadgeSubs').textContent = subs.length;
+      document.getElementById('saBadgeStations').textContent = stations.length;
+
+      const payEl = document.getElementById('kpiQrPay');
+      payEl.textContent = st.qr_payment_enabled ? 'ON' : 'OFF';
+      payEl.style.color = st.qr_payment_enabled ? 'var(--success)' : 'var(--text-soft)';
+      document.getElementById('kpiHoldSub').textContent = st.require_payment_before_print ? 'Hold until paid: ON' : 'Direct auto-print';
+
+      const allPanels = ad.all_panels || ['queue','qr','pricing','printer','history','coupons','analytics','branding','schedule'];
+      const panelLabels = ad.panel_labels || {};
+
+      document.getElementById('adminsBody').innerHTML = admins.length
+        ? admins.map((a) => {
+          const allowed = new Set(a.allowed_panels || allPanels);
+          const status = a.approval_status || 'approved';
+          const statusBadge = status === 'pending'
+            ? '<span class="badge badge-queued">Pending Approval</span>'
+            : (status === 'rejected'
+              ? '<span class="badge badge-cancelled">Rejected</span>'
+              : `<span class="badge ${a.is_active ? 'badge-ready' : 'badge-cancelled'}">${a.is_active ? 'Active' : 'Deactivated'}</span>`);
+          const permChecks = allPanels.map((p) =>
+            `<label style="display:inline-flex;align-items:center;gap:0.25rem;font-size:0.74rem;background:var(--surface-subtle);padding:0.18rem 0.45rem;border-radius:6px;border:1px solid var(--border);cursor:pointer;white-space:nowrap;">
+              <input type="checkbox" class="perm-cb-${esc(a.username)}" value="${esc(p)}" ${allowed.has(p) ? 'checked' : ''}>
+              ${esc(panelLabels[p] || p)}
+            </label>`
+          ).join(' ');
+          const actionBtns = status === 'pending'
+            ? `<button class="btn btn-primary btn-sm" onclick="approveAdmin('${esc(a.username)}', 'approve')">Approve</button>
+               <button class="btn btn-danger btn-sm" onclick="approveAdmin('${esc(a.username)}', 'reject')">Reject</button>
+               <button class="btn btn-danger btn-sm" onclick="deleteAdmin('${esc(a.username)}')">Delete</button>`
+            : `<button class="btn btn-secondary btn-sm" onclick="saveAdminPerms('${esc(a.username)}')">Save Panels</button>
+               <button class="btn ${a.is_active ? 'btn-danger' : 'btn-primary'} btn-sm" onclick="toggleAdmin('${esc(a.username)}', ${!a.is_active})">${a.is_active ? 'Deactivate' : 'Activate'}</button>
+               <button class="btn btn-danger btn-sm" onclick="deleteAdmin('${esc(a.username)}')">Delete</button>`;
+          return `
           <tr>
-            <td><strong>${esc(a.display_name || a.username)}</strong><div class="hint">@${esc(a.username)}</div></td>
-            <td><span class="badge ${a.is_active ? 'badge-ready' : 'badge-cancelled'}">${a.is_active ? 'Active' : 'Deactivated'}</span></td>
-            <td><button class="btn btn-secondary btn-sm" onclick="toggleAdmin('${esc(a.username)}', ${!a.is_active})">${a.is_active ? 'Deactivate' : 'Activate'}</button></td>
-          </tr>`).join('')
-        : '<tr><td colspan="3" class="hint" style="padding:1rem;text-align:center;">No onboarded admins yet.</td></tr>';
+            <td>
+              <strong>${esc(a.display_name || a.username)}</strong>
+              <div class="hint">@${esc(a.username)}${a.phone ? ' · ' + esc(a.phone) : ''}</div>
+              ${a.email ? `<div class="hint">${esc(a.email)}</div>` : ''}
+              ${a.address ? `<div class="hint">📍 ${esc(a.address)}</div>` : ''}
+            </td>
+            <td>${statusBadge}</td>
+            <td style="min-width:260px;"><div style="display:flex;flex-wrap:wrap;gap:0.3rem;">${permChecks}</div></td>
+            <td><div class="job-actions" style="flex-wrap:wrap;gap:0.3rem;">${actionBtns}</div></td>
+          </tr>`;
+        }).join('')
+        : '<tr><td colspan="4" class="hint" style="padding:1.5rem;text-align:center;">No onboarded admins yet.</td></tr>';
 
       const stationSelect = document.getElementById('newSubStation');
       stationSelect.innerHTML = '<option value="">Unassigned</option>' +
-        (st.stations || []).map((x) => `<option value="${esc(x.slug)}">${esc(x.name)} (${esc(x.slug)})</option>`).join('');
+        stations.map((x) => `<option value="${esc(x.slug)}">${esc(x.name)} (${esc(x.slug)})</option>`).join('');
 
-      document.getElementById('subUsersBody').innerHTML = (su.sub_users || []).length
-        ? su.sub_users.map((u) => `
+      document.getElementById('subUsersBody').innerHTML = subs.length
+        ? subs.map((u) => `
           <tr>
             <td><strong>@${esc(u.username)}</strong></td>
             <td class="hint">${esc(u.parent_admin)}</td>
-            <td class="hint">${esc(u.assigned_station || '—')}</td>
+            <td>${u.assigned_station ? `<span class="token-chip">${esc(u.assigned_station)}</span>` : '<span class="hint">—</span>'}</td>
+            <td><span class="badge ${u.is_active ? 'badge-ready' : 'badge-cancelled'}">${u.is_active ? 'Active' : 'Inactive'}</span></td>
           </tr>`).join('')
-        : '<tr><td colspan="3" class="hint" style="padding:1rem;text-align:center;">No sub-users yet.</td></tr>';
+        : '<tr><td colspan="4" class="hint" style="padding:1.5rem;text-align:center;">No sub-users created yet.</td></tr>';
 
-      document.getElementById('stationsBody').innerHTML = (st.stations || []).length
-        ? st.stations.map((s) => `
+      document.getElementById('stationsBody').innerHTML = stations.length
+        ? stations.map((s) => `
           <tr>
-            <td><img src="/api/qr?url=${encodeURIComponent(s.fixed_qr_url)}&size=4" alt="QR" style="width:54px;height:54px;border-radius:6px;border:1px solid #e2e8f0;background:#fff;"></td>
+            <td><img src="/api/qr?url=${encodeURIComponent(s.fixed_qr_url)}&station=${encodeURIComponent(s.slug)}&admin=${encodeURIComponent(s.owner_admin)}&size=5" alt="QR" style="width:64px;height:auto;border-radius:8px;border:1px solid var(--border);background:#fff;padding:2px;"></td>
             <td>
               <strong>${esc(s.name)}</strong>
               <div class="hint" style="font-family:monospace;overflow-wrap:anywhere;">${esc(s.fixed_qr_url)}</div>
@@ -200,12 +437,61 @@
             </td>
             <td>
               <div class="job-actions">
-                <button class="btn btn-secondary btn-sm" onclick="toggleStation('${esc(s.slug)}', ${!s.is_active})">${s.is_active ? 'Disable' : 'Enable'}</button>
-                <a class="btn btn-secondary btn-sm" href="/api/qr?url=${encodeURIComponent(s.fixed_qr_url)}&size=14&download=1">PNG</a>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="copyLink('${esc(s.fixed_qr_url)}')">Copy URL</button>
+                <a class="btn btn-secondary btn-sm" href="/api/qr?url=${encodeURIComponent(s.fixed_qr_url)}&station=${encodeURIComponent(s.slug)}&admin=${encodeURIComponent(s.owner_admin)}&size=14&download=1">PNG</a>
+                <button type="button" class="btn ${s.is_active ? 'btn-danger' : 'btn-primary'} btn-sm" onclick="toggleStation('${esc(s.slug)}', ${!s.is_active})">${s.is_active ? 'Disable' : 'Enable'}</button>
               </div>
             </td>
           </tr>`).join('')
-        : '<tr><td colspan="5" class="hint" style="padding:1.2rem;text-align:center;">No fixed stations created yet.</td></tr>';
+        : '<tr><td colspan="5" class="hint" style="padding:1.5rem;text-align:center;">No fixed stations created yet.</td></tr>';
+    }
+
+    async function deleteAdmin(username) {
+      if (!confirm(`Permanently delete admin @${username}? Their sub-users and stations will be paused.`)) return;
+      const r = await fetch(`/api/saas/admins/${encodeURIComponent(username)}`, { method: 'DELETE' });
+      const d = await r.json();
+      if (r.ok) { toast(`Deleted admin @${username}`); loadAll(); loadSaLogs(); }
+      else toast(d.error || 'Could not delete admin', 'error');
+    }
+
+    async function loadSaLogs() {
+      const q = (document.getElementById('saLogsSearch')?.value || '').trim();
+      const body = document.getElementById('saLogsBody');
+      if (!body) return;
+      const res = await fetch(`/api/saas/logs?q=${encodeURIComponent(q)}&limit=150`);
+      if (!res.ok) { body.innerHTML = '<tr><td colspan="4" class="hint" style="padding:1.2rem;text-align:center;">Could not load logs.</td></tr>'; return; }
+      const d = await res.json();
+      const logs = d.logs || [];
+      body.innerHTML = logs.length
+        ? logs.map((l) => `
+          <tr>
+            <td class="hint" style="white-space:nowrap;">${esc((l.created_at || '').replace('T',' ').slice(0,19))}</td>
+            <td><span class="token-chip">${esc(l.token || 'SYSTEM')}</span></td>
+            <td><span class="badge badge-queued">${esc(l.event || '')}</span></td>
+            <td>${esc(l.detail || '')}${l.printer ? `<div class="hint">${esc(l.printer)}</div>` : ''}</td>
+          </tr>`).join('')
+        : '<tr><td colspan="4" class="hint" style="padding:1.5rem;text-align:center;">No log entries found.</td></tr>';
+    }
+    document.getElementById('saLogsSearch')?.addEventListener('input', loadSaLogs);
+    document.getElementById('saLogsRefreshBtn')?.addEventListener('click', loadSaLogs);
+
+    async function approveAdmin(username, action) {
+      const r = await fetch(`/api/saas/admins/${encodeURIComponent(username)}/approve`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      if (r.ok) { toast(`Admin @${username} ${action === 'approve' ? 'approved' : 'rejected'}`); loadAll(); }
+      else toast('Could not update approval', 'error');
+    }
+
+    async function saveAdminPerms(username) {
+      const checked = Array.from(document.querySelectorAll(`.perm-cb-${CSS.escape(username)}:checked`)).map((el) => el.value);
+      const r = await fetch(`/api/saas/admins/${encodeURIComponent(username)}/permissions`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allowed_panels: checked }),
+      });
+      if (r.ok) { toast(`Saved panel permissions for @${username}`); loadAll(); }
+      else toast('Could not save permissions', 'error');
     }
 
     async function toggleAdmin(username, active) {
@@ -213,7 +499,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ is_active: active }),
       });
-      toast(`Admin ${username} ${active ? 'activated' : 'deactivated'}`);
+      toast(`Admin @${username} ${active ? 'activated' : 'deactivated'}`);
       loadAll();
     }
 
@@ -225,6 +511,21 @@
       toast(`Station ${slug} ${active ? 'enabled' : 'disabled'}`);
       loadAll();
     }
+
+    document.getElementById('saveGlobalSchedBtn').addEventListener('click', async () => {
+      const r = await fetch('/api/saas/settings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          auto_approve_signups: document.getElementById('autoApproveSignups').checked,
+          global_schedule_enabled: document.getElementById('globalSchedEnabled').checked,
+          global_online_time: document.getElementById('globalOnlineTime').value,
+          global_offline_time: document.getElementById('globalOfflineTime').value,
+          global_offline_message: document.getElementById('globalOfflineMsg').value.trim(),
+        }),
+      });
+      if (r.ok) { toast('Global schedule & sign-up policy saved'); loadAll(); }
+      else toast('Could not save schedule', 'error');
+    });
 
     document.getElementById('saveSaasSettingsBtn').addEventListener('click', async () => {
       const r = await fetch('/api/saas/settings', {
@@ -246,11 +547,22 @@
           username: document.getElementById('newAdminUser').value,
           display_name: document.getElementById('newAdminName').value,
           password: document.getElementById('newAdminPass').value,
+          phone: document.getElementById('newAdminPhone').value,
+          email: document.getElementById('newAdminEmail').value,
+          address: document.getElementById('newAdminAddress').value,
         }),
       });
       const d = await r.json();
-      if (r.ok) { toast(`Onboarded @${d.username}`); loadAll(); }
-      else toast(d.error || 'Error adding admin', 'error');
+      if (r.ok) {
+        document.getElementById('newAdminUser').value = '';
+        document.getElementById('newAdminName').value = '';
+        document.getElementById('newAdminPass').value = '';
+        document.getElementById('newAdminPhone').value = '';
+        document.getElementById('newAdminEmail').value = '';
+        document.getElementById('newAdminAddress').value = '';
+        toast(`Created admin @${d.username} — ready to sign in at /admin/login`);
+        loadAll();
+      } else toast(d.error || 'Error adding admin', 'error');
     });
 
     document.getElementById('addSubUserBtn').addEventListener('click', async () => {
@@ -259,12 +571,17 @@
         body: JSON.stringify({
           username: document.getElementById('newSubUser').value,
           password: document.getElementById('newSubPass').value,
+          parent_admin: document.getElementById('newSubParent').value,
           assigned_station: document.getElementById('newSubStation').value,
         }),
       });
       const d = await r.json();
-      if (r.ok) { toast(`Created sub-user @${d.username}`); loadAll(); }
-      else toast(d.error || 'Error adding sub-user', 'error');
+      if (r.ok) {
+        document.getElementById('newSubUser').value = '';
+        document.getElementById('newSubPass').value = '';
+        toast(`Created sub-user @${d.username}`);
+        loadAll();
+      } else toast(d.error || 'Error adding sub-user', 'error');
     });
 
     document.getElementById('addStationBtn').addEventListener('click', async () => {
@@ -278,8 +595,12 @@
         }),
       });
       const d = await r.json();
-      if (r.ok) { toast(`Created fixed station ${d.station.slug}`); loadAll(); }
-      else toast(d.error || 'Error creating station', 'error');
+      if (r.ok) {
+        document.getElementById('stName').value = '';
+        document.getElementById('stSlug').value = '';
+        toast(`Created fixed station ${d.station.slug}`);
+        loadAll();
+      } else toast(d.error || 'Error creating station', 'error');
     });
 
     loadAll();

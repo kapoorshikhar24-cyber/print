@@ -12,7 +12,7 @@
   </div>
   <h1 class="step-title" style="margin-bottom: 0.45rem;">Currently Closed</h1>
   <p class="step-sub" style="max-width: 320px; margin: 0 auto 1.25rem; font-size: 0.98rem; line-height: 1.55;">
-    {{ settings.shop_closed_message or 'We are currently not accepting print orders. Please check back shortly.' }}
+    {{ closed_message or settings.shop_closed_message or 'We are currently not accepting print orders. Please check back shortly.' }}
   </p>
   <span class="status-pill status-queued">{{ station }}</span>
 </div>
