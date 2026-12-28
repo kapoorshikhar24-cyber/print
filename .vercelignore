@@ -16,6 +16,7 @@ dist/
 tools/
 *.spec
 *.exe
+!native_print_engine/PrintFlowPrint.exe
 *.zip
 
 # Python / tests / editor

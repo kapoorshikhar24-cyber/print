@@ -1,0 +1,48 @@
+{% extends "user_base.html" %}
+{% set step = 0 %}
+{% block title %}Out of Range — {{ settings.shop_name }}{% endblock %}
+
+{% block content %}
+<div style="text-align:center;padding:1.8rem 0.6rem 1.2rem;">
+  <div style="width:68px;height:68px;margin:0 auto 1rem;border-radius:50%;background:#fef2f2;border:2px solid #fecaca;color:#b91c1c;display:flex;align-items:center;justify-content:center;font-size:1.85rem;">
+    📍
+  </div>
+  <h1 class="step-title" style="color:#991b1b;margin-bottom:0.45rem;">Outside Geofence Area</h1>
+  <p class="step-sub" style="max-width:340px;margin:0 auto 1.2rem;line-height:1.55;">
+    Orders can only be placed when you are physically near <strong>{{ branding.shop_name if branding and branding.shop_name else settings.shop_name }}</strong>.
+  </p>
+
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.65rem;max-width:320px;margin:0 auto 1.15rem;">
+    <div style="padding:0.85rem;border-radius:12px;background:#fef2f2;border:1px solid #fecaca;">
+      <div style="font-size:0.72rem;font-weight:700;color:#991b1b;text-transform:uppercase;">Your Distance</div>
+      <div style="font-size:1.35rem;font-weight:800;color:#b91c1c;margin-top:0.15rem;">
+        {% if dist_m >= 1000 %}
+          {{ "%.1f"|format(dist_m / 1000) }} km
+        {% else %}
+          {{ dist_m | int }} m
+        {% endif %}
+      </div>
+    </div>
+    <div style="padding:0.85rem;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;">
+      <div style="font-size:0.72rem;font-weight:700;color:#475569;text-transform:uppercase;">Allowed Limit</div>
+      <div style="font-size:1.35rem;font-weight:800;color:#0f172a;margin-top:0.15rem;">{{ limit_m | int }} m</div>
+    </div>
+  </div>
+
+  {% if settings.geofence_address %}
+  <div style="max-width:340px;margin:0 auto 1rem;padding:0.7rem 0.85rem;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:0.82rem;color:#475569;line-height:1.45;">
+    <strong>Shop Location:</strong><br>{{ settings.geofence_address }}
+  </div>
+  {% endif %}
+
+  <p style="font-size:0.8rem;color:#64748b;max-width:320px;margin:0 auto;">
+    Move closer to the print counter and tap <strong>Check Location Again</strong>. (Indoor GPS can occasionally vary by ±15–50 m.)
+  </p>
+</div>
+{% endblock %}
+
+{% block bottom_bar %}
+<div class="bottom-bar">
+  <a class="btn-u btn-u-primary" style="width:100%;text-align:center;text-decoration:none;display:flex;align-items:center;justify-content:center;" href="{{ return_url }}">Check Location Again →</a>
+</div>
+{% endblock %}

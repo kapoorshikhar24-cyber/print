@@ -14,12 +14,22 @@ npm i -g vercel
 vercel --prod
 ```
 
-## 2. Set Environment Variables (Vercel Dashboard → Settings → Environment Variables)
+## 2. Connect Free Neon PostgreSQL (Recommended — Permanent Shared Data)
+Without a cloud database, Vercel's `/tmp` SQLite resets across serverless instances (causing `"Admin not found"` when clicking **Visit Panel**).
+
+1. Open your project in the **Vercel Dashboard → Storage → Create Database → Neon (Free)**.
+2. Click **Connect to Project** — Vercel automatically adds `DATABASE_URL` (and `POSTGRES_URL`) to your environment variables.
+3. Also add these Environment Variables under **Settings → Environment Variables**:
+
 | Variable | Value | Purpose |
 |---|---|---|
-| `PRINTFLOW_SECRET` | Random 32+ char string | Keeps login sessions valid across requests |
+| `PRINTFLOW_SECRET` | Random 32+ char string | Keeps login sessions valid across instances |
 | `PRINTFLOW_DEBUG` | `0` | Disables Flask debug mode in production |
+| `PRINTFLOW_TIMEZONE` | `Asia/Kolkata` | Shop schedule & health clock timezone |
 | `PRINTFLOW_MAX_UPLOAD_MB` | `20` | Max upload size per document |
+
+4. Redeploy with `npx vercel --prod`.
+5. Confirm Neon is active by visiting `https://<your-app>.vercel.app/health` — it will show `"db_backend": "neon_postgres"`.
 
 ## 3. First Login & Onboarding Admins
 1. Open `https://<your-app>.vercel.app/admin/login`.

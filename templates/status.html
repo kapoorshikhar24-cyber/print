@@ -61,8 +61,21 @@
 <p style="text-align: center; font-size: 0.78rem; color: var(--soft); margin-top: 0.9rem;">
   Queue &amp; countdown update automatically.
 </p>
-<div style="text-align:center;margin-top:0.55rem;">
+<div style="text-align:center;margin-top:0.55rem;display:flex;gap:0.45rem;justify-content:center;flex-wrap:wrap;">
   <button type="button" id="enablePushBtn" class="btn-u btn-u-back" style="min-height:38px;font-size:0.8rem;padding:0 0.9rem;">🔔 Notify Me When Ready</button>
+  <button type="button" id="reportIssueToggleBtn" class="btn-u btn-u-back" style="min-height:38px;font-size:0.8rem;padding:0 0.9rem;border-color:#fca5a5;color:#b91c1c;">⚠ Report Issue</button>
+</div>
+<div id="reportIssueBox" hidden style="margin-top:0.7rem;padding:0.85rem;border:1px solid #fecaca;border-radius:12px;background:#fef2f2;text-align:left;">
+  <div style="font-weight:700;font-size:0.85rem;color:#991b1b;margin-bottom:0.45rem;">Paper jam, wrong print, or need help?</div>
+  <select id="issueType" style="width:100%;height:38px;border:1px solid #fca5a5;border-radius:8px;padding:0 0.5rem;margin-bottom:0.45rem;background:#fff;">
+    <option value="paper_jam">Paper Jam</option>
+    <option value="wrong_print">Wrong Print / Missing Pages</option>
+    <option value="payment_issue">Payment / Refund Issue</option>
+    <option value="other">Other Issue</option>
+  </select>
+  <input type="text" id="issueMsg" placeholder="Briefly describe the issue…" style="width:100%;height:38px;border:1px solid #fca5a5;border-radius:8px;padding:0 0.65rem;margin-bottom:0.5rem;box-sizing:border-box;">
+  <button type="button" id="sendIssueBtn" class="btn-u btn-u-primary" style="width:100%;min-height:40px;font-size:0.85rem;background:#dc2626;">Send Alert to Operator</button>
+  <div id="issueFeedback" style="font-size:0.78rem;margin-top:0.35rem;font-weight:600;color:#065f46;"></div>
 </div>
 {% endblock %}
 
@@ -114,6 +127,28 @@
   let lastNotifiedStatus = currentStatus;
 
   const enablePushBtn = document.getElementById('enablePushBtn');
+  document.getElementById('reportIssueToggleBtn')?.addEventListener('click', () => {
+    const box = document.getElementById('reportIssueBox');
+    if (box) box.hidden = !box.hidden;
+  });
+  document.getElementById('sendIssueBtn')?.addEventListener('click', async () => {
+    const msg = (document.getElementById('issueMsg')?.value || '').trim();
+    const fb = document.getElementById('issueFeedback');
+    if (!msg) { if (fb) { fb.style.color = '#b91c1c'; fb.textContent = 'Please describe the issue first.'; } return; }
+    const r = await fetch('/api/ops/support', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, issue_type: document.getElementById('issueType')?.value || 'other', message: msg }),
+    });
+    const d = await r.json();
+    if (r.ok && fb) {
+      fb.style.color = '#065f46';
+      fb.textContent = d.message || 'Issue sent to the shop operator!';
+      document.getElementById('issueMsg').value = '';
+    } else if (fb) {
+      fb.style.color = '#b91c1c';
+      fb.textContent = d.error || 'Could not send report.';
+    }
+  });
   if (enablePushBtn) {
     if (!('Notification' in window)) {
       enablePushBtn.style.display = 'none';

@@ -48,10 +48,6 @@
       </nav>
 
       <div class="sb-footer">
-        <a class="sb-link" href="{{ url_for('admin_dashboard') }}">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
-          <span>Operator Queue</span>
-        </a>
         <a class="sb-link" href="{{ url_for('index') }}" target="_blank">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           <span>Landing Page</span>
@@ -166,6 +162,37 @@
               <button type="button" class="btn btn-primary" id="saveGlobalSchedBtn">Save Schedule &amp; Sign-Up Policy</button>
             </div>
           </div>
+
+          <div class="card" style="margin-top:1.15rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Nightly 11:00 PM IST Auto-Cleanup (Neon 500 MB Saver)</h2>
+                <p class="card-sub">Automatically deletes all uploaded PDF files every night at <strong>11:00 PM IST (17:30 UTC)</strong> to keep PostgreSQL well below 500 MB. Order history &amp; revenue stay safe.</p>
+              </div>
+              <label class="switch" title="Enable daily 11 PM IST auto-cleanup">
+                <input type="checkbox" id="nightlyCleanupToggle" checked>
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:0.75rem;margin-bottom:0.9rem;">
+              <div style="padding:0.75rem;border:1px solid var(--border);border-radius:10px;background:var(--surface-subtle);">
+                <div class="hint">Stored PDFs in Neon</div>
+                <strong id="ncFileCount" style="font-size:1.1rem;">—</strong>
+              </div>
+              <div style="padding:0.75rem;border:1px solid var(--border);border-radius:10px;background:var(--surface-subtle);">
+                <div class="hint">Used / 500 MB Limit</div>
+                <strong id="ncUsedMb" style="font-size:1.1rem;">—</strong>
+              </div>
+              <div style="padding:0.75rem;border:1px solid var(--border);border-radius:10px;background:var(--surface-subtle);">
+                <div class="hint">Last Cleanup</div>
+                <strong id="ncLastRun" style="font-size:0.86rem;">Never</strong>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-danger btn-sm" id="runCleanupNowBtn">Clean All Uploaded Files Now</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="loadCleanupStatus()">Refresh Storage</button>
+            </div>
+          </div>
         </section>
 
         <!-- PANEL 2: ADMINS -->
@@ -189,11 +216,27 @@
               <button type="button" class="btn btn-primary" id="addAdminBtn">+ Create Admin</button>
               <span class="hint">The admin signs in at <strong>/admin/login</strong> using the exact same username and password.</span>
             </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.75rem;padding-top:0.5rem;border-top:1px solid var(--border);">
+              <label style="display:inline-flex;align-items:center;gap:0.45rem;font-size:0.84rem;font-weight:600;cursor:pointer;">
+                <input type="checkbox" id="hideDeactivatedToggle"> Hide deactivated admins
+              </label>
+              <button type="button" class="btn btn-secondary btn-sm" id="toggleArchiveBtn">Show Deleted Archive</button>
+            </div>
             <div class="table-wrap">
               <table>
                 <thead><tr><th>Admin Account</th><th>Status</th><th>Allowed Panels (Super Admin Control)</th><th>Action</th></tr></thead>
                 <tbody id="adminsBody"><tr><td colspan="4" class="hint" style="padding:1.5rem;text-align:center;">Loading…</td></tr></tbody>
               </table>
+            </div>
+            <div id="deletedArchiveCard" style="display:none;margin-top:1rem;padding:0.9rem;border:1px dashed var(--border);border-radius:10px;background:var(--surface-subtle);">
+              <strong style="font-size:0.9rem;">Deleted / Archived Admins (Saved in Background)</strong>
+              <div class="hint" style="margin-bottom:0.55rem;">Removed from the active list above. Recreating the same username assigns a new unique ID &amp; generation badge.</div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Username / Name</th><th>Unique ID</th><th>Gen</th><th>Deleted At</th><th>Action</th></tr></thead>
+                  <tbody id="archivedAdminsBody"><tr><td colspan="5" class="hint">Loading…</td></tr></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
@@ -287,8 +330,102 @@
       </div>
     </div>
   </div>
+  <!-- Dedicated Manage Admin Control Panel Modal -->
+  <div class="modal-backdrop" id="manageAdminModal" role="dialog" aria-modal="true" style="display:none;align-items:center;justify-content:center;padding:1.25rem;">
+    <div class="modal" style="max-width:860px;width:100%;max-height:90vh;display:flex;flex-direction:column;overflow:hidden;margin:0 auto;">
+      <div class="modal-header" style="position:sticky;top:0;z-index:5;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;">
+        <div>
+          <h3 id="maTitle" style="margin:0;">Manage Admin</h3>
+          <div class="hint" id="maSubtitle">@username</div>
+        </div>
+        <div class="btn-row" style="flex-wrap:wrap;gap:0.4rem;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="scrollMaBody('up')" title="Scroll up">↑ Top</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="scrollMaBody('down')" title="Scroll down">↓ Bottom</button>
+          <a class="btn btn-primary btn-sm" id="maDownloadSvgBtn" href="#" style="background:#0f766e;">Download SVG QR</a>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="closeAdminPanel()">Close</button>
+        </div>
+      </div>
+      <div id="maScrollBody" style="padding:1.25rem;display:grid;gap:1.15rem;overflow-y:auto;scroll-behavior:smooth;flex:1;">
+        <!-- 1. Profile Details -->
+        <div class="card" style="margin:0;padding:1rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
+            <strong style="font-size:0.95rem;">1. Profile &amp; Contact Details</strong>
+            <span id="maStatusBadge" class="badge badge-ready">Active</span>
+          </div>
+          <div class="form-grid" style="grid-template-columns:repeat(2,1fr);gap:0.75rem;">
+            <div class="field"><label>Shop / Display Name</label><input type="text" id="maDisplayName"></div>
+            <div class="field"><label>Mobile Number</label><input type="tel" id="maPhone"></div>
+            <div class="field"><label>Email</label><input type="email" id="maEmail"></div>
+            <div class="field"><label>Shop Address</label><input type="text" id="maAddress"></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:0.75rem;margin-top:0.75rem;align-items:end;">
+            <div class="field"><label>Brand Color</label><input type="color" id="maColor" style="height:42px;padding:2px;"></div>
+            <div class="field"><label>QR Pattern</label>
+              <select id="maPattern">
+                <option value="rounded">Rounded</option>
+                <option value="dots">Dots</option>
+                <option value="square">Square</option>
+                <option value="gapped">Gapped</option>
+                <option value="vertical">Vertical</option>
+                <option value="horizontal">Horizontal</option>
+              </select>
+            </div>
+            <div class="field"><label>Online From</label><input type="time" id="maOnline"></div>
+            <div class="field"><label>Offline At</label><input type="time" id="maOffline"></div>
+          </div>
+          <div class="form-grid" style="grid-template-columns:auto 1fr;gap:0.75rem;margin-top:0.75rem;align-items:center;">
+            <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.86rem;font-weight:600;cursor:pointer;">
+              <input type="checkbox" id="maSchedEn"> Enable Schedule
+            </label>
+            <input type="text" id="maOfflineMsg" placeholder="Offline message shown to customers" style="height:42px;padding:0 0.8rem;">
+          </div>
+          <div class="btn-row" style="margin-top:0.85rem;">
+            <button type="button" class="btn btn-primary btn-sm" id="maSaveProfileBtn">Save Profile &amp; Settings</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="maToggleBtn">Deactivate</button>
+            <button type="button" class="btn btn-danger btn-sm" id="maDeleteBtn">Delete Admin</button>
+          </div>
+        </div>
+
+        <!-- 2. Password & Access -->
+        <div class="card" style="margin:0;padding:1rem;">
+          <strong style="font-size:0.95rem;display:block;margin-bottom:0.6rem;">2. Reset Login Password</strong>
+          <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;">
+            <input type="text" id="maNewPass" placeholder="New password (blank = auto-generate)" style="flex:1;min-width:220px;height:42px;padding:0 0.8rem;">
+            <button type="button" class="btn btn-primary btn-sm" id="maResetPassBtn">Reset Password</button>
+          </div>
+          <div id="maPassResult" class="hint" style="margin-top:0.45rem;font-weight:700;color:var(--success);"></div>
+        </div>
+
+        <!-- 3. Panel Permissions Matrix -->
+        <div class="card" style="margin:0;padding:1rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.65rem;flex-wrap:wrap;gap:0.5rem;">
+            <strong style="font-size:0.95rem;">3. Allowed Admin Panels</strong>
+            <div class="btn-row">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="setMaPerms(true)">Enable All</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="setMaPerms(false)">Disable All</button>
+              <button type="button" class="btn btn-primary btn-sm" id="maSavePermsBtn">Save Permissions</button>
+            </div>
+          </div>
+          <div id="maPermsGrid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:0.5rem;"></div>
+        </div>
+
+        <!-- 4. Recent Activity for This Admin -->
+        <div class="card" style="margin:0;padding:1rem;">
+          <strong style="font-size:0.95rem;display:block;margin-bottom:0.55rem;">4. Recent Activity Logs</strong>
+          <div class="table-wrap" style="max-height:180px;overflow-y:auto;">
+            <table>
+              <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
+              <tbody id="maLogsBody"><tr><td colspan="3" class="hint">Loading…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="{{ url_for('static', filename='js/loading_overlay.js') }}"></script>
   <script>
     const toastEl = document.getElementById('toast');
     let toastTimer = null;
@@ -348,6 +485,9 @@
       const st = await stRes.json();
 
       const admins = ad.admins || [];
+      window.__saAdminsCache = admins;
+      window.__saAllPanels = ad.all_panels || ['queue','qr','pricing','printer','history','coupons','analytics','branding','schedule'];
+      window.__saPanelLabels = ad.panel_labels || {};
       const subs = su.sub_users || [];
       const stations = st.stations || [];
 
@@ -371,8 +511,11 @@
       const allPanels = ad.all_panels || ['queue','qr','pricing','printer','history','coupons','analytics','branding','schedule'];
       const panelLabels = ad.panel_labels || {};
 
-      document.getElementById('adminsBody').innerHTML = admins.length
-        ? admins.map((a) => {
+      const hideDeact = !!document.getElementById('hideDeactivatedToggle')?.checked;
+      const visibleAdmins = hideDeact ? admins.filter((a) => a.is_active) : admins;
+
+      document.getElementById('adminsBody').innerHTML = visibleAdmins.length
+        ? visibleAdmins.map((a) => {
           const allowed = new Set(a.allowed_panels || allPanels);
           const status = a.approval_status || 'approved';
           const statusBadge = status === 'pending'
@@ -387,17 +530,22 @@
             </label>`
           ).join(' ');
           const actionBtns = status === 'pending'
-            ? `<button class="btn btn-primary btn-sm" onclick="approveAdmin('${esc(a.username)}', 'approve')">Approve</button>
-               <button class="btn btn-danger btn-sm" onclick="approveAdmin('${esc(a.username)}', 'reject')">Reject</button>
-               <button class="btn btn-danger btn-sm" onclick="deleteAdmin('${esc(a.username)}')">Delete</button>`
-            : `<button class="btn btn-secondary btn-sm" onclick="saveAdminPerms('${esc(a.username)}')">Save Panels</button>
-               <button class="btn ${a.is_active ? 'btn-danger' : 'btn-primary'} btn-sm" onclick="toggleAdmin('${esc(a.username)}', ${!a.is_active})">${a.is_active ? 'Deactivate' : 'Activate'}</button>
-               <button class="btn btn-danger btn-sm" onclick="deleteAdmin('${esc(a.username)}')">Delete</button>`;
+            ? `<button type="button" class="btn btn-primary btn-sm" onclick="approveAdmin('${esc(a.username)}', 'approve')">Approve</button>
+               <button type="button" class="btn btn-secondary btn-sm" onclick="openAdminPanel('${esc(a.username)}')">Manage</button>
+               <button type="button" class="btn btn-danger btn-sm" onclick="approveAdmin('${esc(a.username)}', 'reject')">Reject</button>
+               <button type="button" class="btn btn-danger btn-sm" onclick="deleteAdmin('${esc(a.username)}')">Delete</button>`
+            : `<button type="button" class="btn btn-primary btn-sm" onclick="openAdminPanel('${esc(a.username)}')">Manage Admin</button>
+               <button type="button" class="btn ${a.is_active ? 'btn-danger' : 'btn-primary'} btn-sm" onclick="toggleAdmin('${esc(a.username)}', ${!a.is_active})">${a.is_active ? 'Deactivate' : 'Activate'}</button>
+               <button type="button" class="btn btn-danger btn-sm" onclick="deleteAdmin('${esc(a.username)}')">Delete</button>`;
+          const genBadge = (a.recreated_gen && a.recreated_gen > 1)
+            ? `<span class="badge badge-queued" style="margin-left:0.3rem;font-size:0.68rem;">Recreated #${esc(a.recreated_gen)}</span>`
+            : '';
+          const uidChip = a.account_uid ? ` · <span style="font-family:monospace;font-size:0.72rem;">${esc(a.account_uid)}</span>` : '';
           return `
           <tr>
             <td>
-              <strong>${esc(a.display_name || a.username)}</strong>
-              <div class="hint">@${esc(a.username)}${a.phone ? ' · ' + esc(a.phone) : ''}</div>
+              <strong>${esc(a.display_name || a.username)}</strong>${genBadge}
+              <div class="hint">@${esc(a.username)}${uidChip}${a.phone ? ' · ' + esc(a.phone) : ''}</div>
               ${a.email ? `<div class="hint">${esc(a.email)}</div>` : ''}
               ${a.address ? `<div class="hint">📍 ${esc(a.address)}</div>` : ''}
             </td>
@@ -438,6 +586,7 @@
             <td>
               <div class="job-actions">
                 <button type="button" class="btn btn-secondary btn-sm" onclick="copyLink('${esc(s.fixed_qr_url)}')">Copy URL</button>
+                <a class="btn btn-primary btn-sm" style="background:#0f766e;" href="/api/qr/svg?url=${encodeURIComponent(s.fixed_qr_url)}&station=${encodeURIComponent(s.slug)}&admin=${encodeURIComponent(s.owner_admin)}&download=1">SVG</a>
                 <a class="btn btn-secondary btn-sm" href="/api/qr?url=${encodeURIComponent(s.fixed_qr_url)}&station=${encodeURIComponent(s.slug)}&admin=${encodeURIComponent(s.owner_admin)}&size=14&download=1">PNG</a>
                 <button type="button" class="btn ${s.is_active ? 'btn-danger' : 'btn-primary'} btn-sm" onclick="toggleStation('${esc(s.slug)}', ${!s.is_active})">${s.is_active ? 'Disable' : 'Enable'}</button>
               </div>
@@ -446,8 +595,191 @@
         : '<tr><td colspan="5" class="hint" style="padding:1.5rem;text-align:center;">No fixed stations created yet.</td></tr>';
     }
 
+    let currentMaUser = '';
+    function scrollMaBody(dir) {
+      const body = document.getElementById('maScrollBody');
+      if (!body) return;
+      body.scrollTo({ top: dir === 'down' ? body.scrollHeight : 0, behavior: 'smooth' });
+    }
+    function closeAdminPanel() {
+      const m = document.getElementById('manageAdminModal');
+      if (m) m.style.display = 'none';
+      currentMaUser = '';
+    }
+    function setMaPerms(checked) {
+      document.querySelectorAll('.ma-perm-cb').forEach((el) => { el.checked = checked; });
+    }
+    async function openAdminPanel(username) {
+      const a = (window.__saAdminsCache || []).find((x) => x.username === username);
+      if (!a) return toast('Admin not found in list — refresh first', 'error');
+      currentMaUser = a.username;
+      document.getElementById('maTitle').textContent = a.display_name || a.username;
+      document.getElementById('maSubtitle').textContent = `@${a.username} · Created ${(a.created_at || '').slice(0, 10)}`;
+      const badge = document.getElementById('maStatusBadge');
+      badge.textContent = a.approval_status === 'pending' ? 'Pending Approval' : (a.is_active ? 'Active' : 'Deactivated');
+      badge.className = `badge ${a.is_active ? 'badge-ready' : 'badge-cancelled'}`;
+      document.getElementById('maToggleBtn').textContent = a.is_active ? 'Deactivate' : 'Activate';
+      document.getElementById('maDisplayName').value = a.display_name || '';
+      document.getElementById('maPhone').value = a.phone || '';
+      document.getElementById('maEmail').value = a.email || '';
+      document.getElementById('maAddress').value = a.address || '';
+      document.getElementById('maColor').value = a.brand_color || '#4f46e5';
+      document.getElementById('maPattern').value = a.qr_pattern || 'rounded';
+      document.getElementById('maOnline').value = a.online_time || '09:00';
+      document.getElementById('maOffline').value = a.offline_time || '21:00';
+      document.getElementById('maSchedEn').checked = !!a.schedule_enabled;
+      document.getElementById('maOfflineMsg').value = a.offline_message || '';
+      document.getElementById('maNewPass').value = '';
+      document.getElementById('maPassResult').textContent = '';
+      const maSvgBtn = document.getElementById('maDownloadSvgBtn');
+      if (maSvgBtn) {
+        const base = (document.getElementById('qrBaseUrl')?.value || window.location.origin).replace(/\/+$/, '');
+        const target = `${base}/print?station=${encodeURIComponent(a.username)}`;
+        maSvgBtn.href = `/api/qr/svg?url=${encodeURIComponent(target)}&station=${encodeURIComponent(a.username)}&admin=${encodeURIComponent(a.username)}&download=1`;
+      }
+
+      const allowed = new Set(a.allowed_panels || window.__saAllPanels || []);
+      const labels = window.__saPanelLabels || {};
+      document.getElementById('maPermsGrid').innerHTML = (window.__saAllPanels || []).map((p) => `
+        <label style="display:flex;align-items:center;gap:0.45rem;padding:0.5rem 0.65rem;border:1px solid var(--border);border-radius:8px;cursor:pointer;font-size:0.84rem;font-weight:600;background:var(--surface-subtle);">
+          <input type="checkbox" class="ma-perm-cb" value="${esc(p)}" ${allowed.has(p) ? 'checked' : ''}>
+          ${esc(labels[p] || p)}
+        </label>`).join('');
+
+      document.getElementById('maLogsBody').innerHTML = '<tr><td colspan="3" class="hint">Loading recent activity…</td></tr>';
+      document.getElementById('manageAdminModal').style.display = 'flex';
+      // Load logs asynchronously so the Manage Admin panel opens instantly
+      fetch(`/api/saas/logs?q=${encodeURIComponent(a.username)}&limit=15`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((ld) => {
+          if (!ld) return;
+          const rows = ld.logs || [];
+          document.getElementById('maLogsBody').innerHTML = rows.length
+            ? rows.map((l) => `<tr><td class="hint" style="white-space:nowrap;">${esc((l.created_at||'').replace('T',' ').slice(0,19))}</td><td><span class="badge badge-queued">${esc(l.event)}</span></td><td>${esc(l.detail)}</td></tr>`).join('')
+            : '<tr><td colspan="3" class="hint">No activity logged yet.</td></tr>';
+        })
+        .catch(() => {
+          document.getElementById('maLogsBody').innerHTML = '<tr><td colspan="3" class="hint">Could not load activity logs.</td></tr>';
+        });
+    }
+
+    document.getElementById('maVisitBtn')?.addEventListener('click', () => { if (currentMaUser) visitAdmin(currentMaUser); });
+    document.getElementById('maToggleBtn')?.addEventListener('click', async () => {
+      if (!currentMaUser) return;
+      const a = (window.__saAdminsCache || []).find((x) => x.username === currentMaUser);
+      await toggleAdmin(currentMaUser, a ? !a.is_active : false);
+      closeAdminPanel();
+    });
+    document.getElementById('maDeleteBtn')?.addEventListener('click', async () => {
+      if (!currentMaUser) return;
+      await deleteAdmin(currentMaUser);
+      closeAdminPanel();
+    });
+    document.getElementById('maSaveProfileBtn')?.addEventListener('click', async () => {
+      if (!currentMaUser) return;
+      const r = await fetch(`/api/saas/admins/${encodeURIComponent(currentMaUser)}/update`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          display_name: document.getElementById('maDisplayName').value,
+          phone: document.getElementById('maPhone').value,
+          email: document.getElementById('maEmail').value,
+          address: document.getElementById('maAddress').value,
+          brand_color: document.getElementById('maColor').value,
+          qr_pattern: document.getElementById('maPattern').value,
+          schedule_enabled: document.getElementById('maSchedEn').checked,
+          online_time: document.getElementById('maOnline').value,
+          offline_time: document.getElementById('maOffline').value,
+          offline_message: document.getElementById('maOfflineMsg').value,
+        }),
+      });
+      const d = await r.json();
+      if (r.ok) { toast(`Updated @${currentMaUser}`); loadAll(); }
+      else toast(d.error || 'Could not update admin', 'error');
+    });
+    document.getElementById('maResetPassBtn')?.addEventListener('click', async () => {
+      if (!currentMaUser) return;
+      const r = await fetch(`/api/saas/admins/${encodeURIComponent(currentMaUser)}/reset-password`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: document.getElementById('maNewPass').value }),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        document.getElementById('maPassResult').textContent = `New password saved: ${d.new_password} (share securely with @${d.username})`;
+        toast(`Password reset for @${d.username}`);
+      } else toast(d.error || 'Could not reset password', 'error');
+    });
+    document.getElementById('maSavePermsBtn')?.addEventListener('click', async () => {
+      if (!currentMaUser) return;
+      const checked = Array.from(document.querySelectorAll('.ma-perm-cb:checked')).map((el) => el.value);
+      const r = await fetch(`/api/saas/admins/${encodeURIComponent(currentMaUser)}/permissions`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allowed_panels: checked }),
+      });
+      if (r.ok) { toast(`Saved ${checked.length} enabled panels for @${currentMaUser}`); loadAll(); }
+      else toast('Could not save permissions', 'error');
+    });
+
+    async function visitAdmin(username) {
+      const r = await fetch(`/api/saas/admins/${encodeURIComponent(username)}/impersonate`, { method: 'POST' });
+      const d = await r.json();
+      if (r.ok && d.redirect) window.location.href = d.redirect;
+      else toast(d.error || 'Could not visit admin panel', 'error');
+    }
+
+    async function resetAdminPassword(username) {
+      const custom = prompt(`Enter a new password for @${username} (leave blank to auto-generate):`, '');
+      if (custom === null) return;
+      const r = await fetch(`/api/saas/admins/${encodeURIComponent(username)}/reset-password`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: custom }),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        prompt(`New password for @${d.username} (copy now — stored securely as a one-way hash):`, d.new_password);
+        toast(`Password reset for @${d.username}`);
+      } else toast(d.error || 'Could not reset password', 'error');
+    }
+
+    async function loadArchivedAdmins() {
+      const body = document.getElementById('archivedAdminsBody');
+      if (!body) return;
+      const r = await fetch('/api/saas/admins/archived');
+      if (!r.ok) return;
+      const d = await r.json();
+      const rows = d.archived || [];
+      body.innerHTML = rows.length
+        ? rows.map((x) => `
+          <tr>
+            <td><strong>${esc(x.display_name)}</strong><div class="hint">@${esc(x.username)}</div></td>
+            <td><code>${esc(x.account_uid)}</code></td>
+            <td>#${esc(x.recreated_gen)}</td>
+            <td class="hint">${esc((x.deleted_at || '').replace('T', ' ').slice(0, 19))}</td>
+            <td><button type="button" class="btn btn-secondary btn-sm" onclick="restoreAdmin('${esc(x.username)}')">Restore</button></td>
+          </tr>`).join('')
+        : '<tr><td colspan="5" class="hint" style="padding:0.8rem;text-align:center;">No deleted admins archived yet.</td></tr>';
+    }
+    async function restoreAdmin(username) {
+      const r = await fetch(`/api/saas/admins/${encodeURIComponent(username)}/restore`, { method: 'POST' });
+      const d = await r.json();
+      if (r.ok) { toast(`Restored @${d.restored}`); loadAll(); loadArchivedAdmins(); }
+      else toast(d.error || 'Could not restore admin', 'error');
+    }
+    document.getElementById('hideDeactivatedToggle')?.addEventListener('change', loadAll);
+    document.getElementById('toggleArchiveBtn')?.addEventListener('click', () => {
+      const card = document.getElementById('deletedArchiveCard');
+      const btn = document.getElementById('toggleArchiveBtn');
+      if (!card) return;
+      const show = card.style.display === 'none';
+      card.style.display = show ? 'block' : 'none';
+      if (btn) btn.textContent = show ? 'Hide Deleted Archive' : 'Show Deleted Archive';
+      if (show) loadArchivedAdmins();
+    });
+
     async function deleteAdmin(username) {
-      if (!confirm(`Permanently delete admin @${username}? Their sub-users and stations will be paused.`)) return;
+      if (!confirm(`Permanently delete admin @${username}? Their sub-users and stations will be paused.`)) {
+        if (window.PFLoading) window.PFLoading.hide();
+        return;
+      }
       const r = await fetch(`/api/saas/admins/${encodeURIComponent(username)}`, { method: 'DELETE' });
       const d = await r.json();
       if (r.ok) { toast(`Deleted admin @${username}`); loadAll(); loadSaLogs(); }
@@ -603,7 +935,37 @@
       } else toast(d.error || 'Error creating station', 'error');
     });
 
+    async function loadCleanupStatus() {
+      try {
+        const r = await fetch('/api/saas/cleanup/status');
+        if (!r.ok) return;
+        const d = await r.json();
+        const tog = document.getElementById('nightlyCleanupToggle');
+        if (tog) tog.checked = !!d.enabled;
+        document.getElementById('ncFileCount').textContent = `${d.stored_files_count} files`;
+        document.getElementById('ncUsedMb').textContent = `${d.stored_mb} MB / ${d.limit_mb} MB`;
+        document.getElementById('ncLastRun').textContent = d.last_cleanup_at
+          ? `${(d.last_cleanup_at || '').replace('T', ' ').slice(0, 16)}`
+          : 'Scheduled 11:00 PM IST';
+      } catch (_e) {}
+    }
+    document.getElementById('nightlyCleanupToggle')?.addEventListener('change', async (e) => {
+      const r = await fetch('/api/saas/cleanup/toggle', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: e.target.checked }),
+      });
+      if (r.ok) toast(`Nightly 11 PM IST cleanup ${e.target.checked ? 'enabled' : 'disabled'}`);
+    });
+    document.getElementById('runCleanupNowBtn')?.addEventListener('click', async () => {
+      if (!confirm('Delete ALL uploaded PDF blobs from Neon PostgreSQL now? Order history and revenue will stay safe.')) return;
+      const r = await fetch('/api/cron/nightly-cleanup', { method: 'POST' });
+      const d = await r.json();
+      if (r.ok) { toast(d.summary || 'Cleanup complete'); loadCleanupStatus(); }
+      else toast(d.error || 'Cleanup failed', 'error');
+    });
+
     loadAll();
+    loadCleanupStatus();
   </script>
 </body>
 </html>

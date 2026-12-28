@@ -1,7 +1,8 @@
 (() => {
   let currency = window.PRINTFLOW_CURRENCY || '₹';
 
-  const allowedPanels = new Set(window.PRINTFLOW_ALLOWED_PANELS || ['queue','qr','pricing','printer','history','coupons','analytics','branding','schedule']);
+  const allowedPanels = new Set(window.PRINTFLOW_ALLOWED_PANELS || ['queue','qr','pricing','printer','geofencing','history','coupons','analytics','branding','schedule']);
+  allowedPanels.add('geofencing');
   const adminUser = window.PRINTFLOW_ADMIN_USER || 'admin';
 
   const panelMeta = {
@@ -12,6 +13,7 @@
     pricing: ['Pricing & Shop Settings', 'Configure shop rates, finishing fees, and preview sample totals live.'],
     coupons: ['Promo & Coupon Codes', 'Create percentage or fixed discount codes for customer checkout.'],
     printer: ['Printer Setup & Security', 'Choose the connected printer, toggle auto-print, and manage Admin PIN protection.'],
+    geofencing: ['Geofencing (Distance Lock)', 'Restrict print submissions to customers physically near your shop.'],
     history: ['Print History & Storage', 'Review confirmed print logs, view saved output files, and manage disk cleanup.'],
     analytics: ['Analytics & Reports', 'Visual revenue breakdown, order distribution, and one-click CSV export.'],
   };
@@ -89,6 +91,7 @@
   const qrImage = document.getElementById('qrImage');
   const qrStationBadge = document.getElementById('qrStationBadge');
   const downloadQrBtn = document.getElementById('downloadQrBtn');
+  const downloadQrSvgBtn = document.getElementById('downloadQrSvgBtn');
   const copyUrlBtn = document.getElementById('copyUrlBtn');
   const printPosterBtn = document.getElementById('printPosterBtn');
   const posterQrImg = document.getElementById('posterQrImg');
@@ -105,6 +108,7 @@
     qrImage.src = `/api/qr?${qrParams}&size=10`;
     if (qrStationBadge) qrStationBadge.textContent = station;
     if (downloadQrBtn) downloadQrBtn.href = `/api/qr?${qrParams}&size=14&download=1`;
+    if (downloadQrSvgBtn) downloadQrSvgBtn.href = `/api/qr/svg?${qrParams}&download=1`;
     if (posterQrImg) posterQrImg.src = `/api/qr?${qrParams}&size=14`;
     if (posterStation) posterStation.textContent = station;
     if (posterUrl) posterUrl.textContent = target;
@@ -351,19 +355,14 @@
           : 'Waiting for remote agent to connect via <code>python print_agent.py --server …</code>';
       }
       printerEngineBadge.textContent = data.sumatra_installed
-        ? 'SumatraPDF (Silent)'
+        ? 'PrintFlowPrint / SumatraPDF'
         : data.qt_pdf_available
-          ? 'QtPdf Direct Print (Silent)'
-          : 'No Silent Engine';
+          ? 'PrintFlowPrint / QtPdf'
+          : 'PrintFlowPrint (Built-in Native)';
       const engBanner = document.getElementById('engineWarningBanner');
-      const engText = document.getElementById('engineWarningText');
-      if (engBanner && engText) {
-        if (data.print_engine_ready === false && data.print_engine_warning) {
-          engText.textContent = data.print_engine_warning;
-          engBanner.style.display = 'block';
-        } else {
-          engBanner.style.display = 'none';
-        }
+      if (engBanner) {
+        // PrintFlowPrint.exe is now embedded inside the .bat agent — no SumatraPDF warning needed.
+        engBanner.style.display = 'none';
       }
     } catch (_e) {
       printerEngineBadge.textContent = 'Unavailable';
@@ -1108,6 +1107,7 @@
       if (document.getElementById('brColor')) document.getElementById('brColor').value = d.brand_color || '#4f46e5';
       if (document.getElementById('brAccent')) document.getElementById('brAccent').value = d.brand_accent || '#0f172a';
       if (document.getElementById('brPattern')) document.getElementById('brPattern').value = d.qr_pattern || 'rounded';
+      if (document.getElementById('brTemplate')) document.getElementById('brTemplate').value = d.brand_template || 'classic';
       refreshBrandedPreview();
     } catch (_e) {}
   }
@@ -1187,42 +1187,137 @@
     else toast(d.error || 'Could not save schedule', 'error');
   });
 
-  // Master Device Detector & Recommended Portable EXE
+  // Master Device Detector & Best Printing Software Recommender
   function detectMasterDevice() {
     const badge = document.getElementById('masterOsBadge');
     const box = document.getElementById('masterRecBox');
+    const specGrid = document.getElementById('masterSpecGrid');
+    const overrideSel = document.getElementById('masterTargetOverride');
     if (!badge || !box) return;
 
     const ua = navigator.userAgent || '';
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(ua);
+    const isMac = /Macintosh|Mac OS X/i.test(ua);
+    const isLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
+    const isCrOS = /CrOS/i.test(ua);
     const isWin = /Windows/i.test(ua);
     const isWin7 = /Windows NT 6\.[01]/i.test(ua);
-    const is64 = /WOW64|Win64|x86_64|x64/i.test(ua);
+    const isWin8 = /Windows NT 6\.[23]/i.test(ua);
+    const is64Ua = /WOW64|Win64|x86_64|x64|amd64/i.test(ua);
+    const browserName = /Edg\//i.test(ua) ? 'Microsoft Edge' : /Chrome\//i.test(ua) ? 'Chrome' : /Firefox\//i.test(ua) ? 'Firefox' : /Safari\//i.test(ua) ? 'Safari' : 'Browser';
+    const ram = navigator.deviceMemory ? `${navigator.deviceMemory} GB RAM` : 'N/A';
+    const cores = navigator.hardwareConcurrency ? `${navigator.hardwareConcurrency} cores` : 'N/A';
 
-    const render = (label, title, desc, pkg) => {
-      badge.textContent = label;
-      box.innerHTML = `<strong>Recommended: ${escapeHtml(title)}</strong><div class="hint" style="margin-top:0.25rem;">${escapeHtml(desc)}</div><div class="hint" style="margin-top:0.35rem;">Package: <code>${escapeHtml(pkg)}</code></div>`;
+    const profiles = {
+      win11_64: {
+        badge: 'Windows 11 · 64-bit',
+        agent: 'PrintFlow Agent (.bat with embedded PrintFlowPrint.exe)',
+        agentPkg: 'Download from Live Queue home page (~86 KB, no Python, no SumatraPDF)',
+        primaryEngine: 'PrintFlowPrint.exe (Native Built-in Engine)',
+        fallbackEngine: 'Windows Print Verb (automatic fallback)',
+        why: 'Fastest silent USB/Wi-Fi printing with zero Save As dialogs, zero third-party installs, and built-in order token stamping.',
+        tips: 'Simply download the single .bat file from the Live Queue tab and double-click it — it auto-extracts PrintFlowPrint.exe and registers Windows Startup.',
+      },
+      win10_64: {
+        badge: 'Windows 10 · 64-bit',
+        agent: 'PrintFlow Agent (.bat with embedded PrintFlowPrint.exe)',
+        agentPkg: 'Download from Live Queue home page (~86 KB, no Python, no SumatraPDF)',
+        primaryEngine: 'PrintFlowPrint.exe (Native Built-in Engine)',
+        fallbackEngine: 'Windows Print Verb (automatic fallback)',
+        why: 'Uses Windows 10 built-in PDF rendering directly — no SumatraPDF or Python needed.',
+        tips: 'Simply download the single .bat file from the Live Queue tab and double-click it — it auto-extracts PrintFlowPrint.exe and runs in the background on every boot.',
+      },
+      win10_32: {
+        badge: 'Windows 10 · 32-bit',
+        agent: 'PrintFlowExpress 32-bit Portable ZIP',
+        agentPkg: 'Share_Windows10_32bit/PrintFlowExpress_Win10_32bit.zip (no Python needed)',
+        primaryEngine: 'SumatraPDF (32-bit) — Required',
+        fallbackEngine: 'ShellExecute Print (only if a PDF viewer is registered)',
+        why: '64-bit EXEs and PySide6/QtPdf cannot run on 32-bit Windows. SumatraPDF 32-bit is tiny, fast, and works reliably on low-RAM laptops.',
+        tips: 'Place SumatraPDF 32-bit inside tools\\SumatraPDF.exe and launch Start_PrintFlow.bat.',
+      },
+      win7_32: {
+        badge: 'Windows 7 / Vista · Legacy',
+        agent: 'Python 3.8 + print_agent.py (Legacy)',
+        agentPkg: 'print_agent.py on Python 3.8.x + SumatraPDF-3.3.3-32.exe',
+        primaryEngine: 'SumatraPDF 3.3.3 (32-bit)',
+        fallbackEngine: 'Manual Browser Print (Preview → Ctrl+P)',
+        why: 'Python 3.12+ and newer PyInstaller EXEs do not support Windows 7/Vista. SumatraPDF 3.3.3 is the last stable release for legacy Windows.',
+        tips: 'For Windows Vista, using the web portal only (manual Ctrl+P) is the safest option.',
+      },
+      mac_linux: {
+        badge: isMac ? 'macOS' : 'Linux',
+        agent: 'print_agent.py (Python 3)',
+        agentPkg: 'print_agent.py + agent_config.json',
+        primaryEngine: 'CUPS (lp command — built in)',
+        fallbackEngine: 'Manual Browser Print',
+        why: 'macOS and Linux include CUPS natively for reliable silent PDF printing with no extra EXE needed.',
+        tips: 'Run: python3 print_agent.py with agent_config.json in the same folder.',
+      },
+      mobile: {
+        badge: 'Mobile / Tablet',
+        agent: 'No USB Print Agent (Use Desktop PC)',
+        agentPkg: 'N/A — open this page on the shop printer PC',
+        primaryEngine: 'Manual AirPrint / Android Print',
+        fallbackEngine: 'Select target printer PC above to preview software',
+        why: 'Phones and tablets cannot run a Windows USB print station agent in the background.',
+        tips: 'Use the "Target printer PC" dropdown above to pick the exact software for your shop computer.',
+      },
     };
 
-    if (!isWin) {
-      render('Non-Windows', 'Python Print Agent (macOS / Linux)', 'Run print_agent.py with CUPS (lp) on your printer PC and drop agent_config.json beside it.', 'print_agent.py + agent_config.json');
-      return;
-    }
-    if (isWin7) {
-      render('Windows 7 / Vista', 'Legacy 32-bit Package + SumatraPDF 3.3.3', 'Python 3.12+ does not run on Windows 7/Vista. Use Python 3.8.x + SumatraPDF 3.3.3 (32-bit) or manage orders in the browser.', 'print_agent.py (Python 3.8) + SumatraPDF-3.3.3-32.exe');
-      return;
-    }
-    if (is64) {
-      render('Windows 10/11 · 64-bit', 'PrintFlowAgent.exe (64-bit Standalone)', 'No Python needed on this PC. Place the downloaded agent_config.json in the same folder and run Start_Agent.bat.', 'Share_Agent/PrintFlowAgent.exe');
-    } else {
-      render('Windows 10 · 32-bit', 'PrintFlowExpress 32-bit Portable ZIP', '64-bit EXEs cannot run on 32-bit Windows. Use the 32-bit portable package bundled with SumatraPDF 32-bit.', 'Share_Windows10_32bit/PrintFlowExpress_Win10_32bit.zip');
-    }
+    const renderProfile = (key, osLabel, archLabel) => {
+      const p = profiles[key] || profiles.win10_64;
+      badge.textContent = p.badge;
+      if (specGrid) {
+        const chip = (k, v) => `<div style="padding:0.5rem 0.65rem;border-radius:9px;background:var(--surface-subtle);border:1px solid var(--border);"><div class="hint" style="font-size:0.7rem;">${escapeHtml(k)}</div><strong style="font-size:0.82rem;">${escapeHtml(v)}</strong></div>`;
+        specGrid.innerHTML = chip('Detected OS', osLabel) + chip('Architecture', archLabel) + chip('Memory / CPU', `${ram} · ${cores}`) + chip('Browser', browserName);
+      }
+      box.innerHTML = `
+        <div style="display:grid;gap:0.45rem;">
+          <div><strong>Best Printing Software:</strong> <span style="color:var(--primary);font-weight:700;">${escapeHtml(p.primaryEngine)}</span></div>
+          <div><strong>Recommended Agent:</strong> ${escapeHtml(p.agent)} <span class="hint">(<code>${escapeHtml(p.agentPkg)}</code>)</span></div>
+          <div><strong>Fallback Engine:</strong> ${escapeHtml(p.fallbackEngine)}</div>
+          <div class="hint" style="margin-top:0.2rem;"><strong>Why:</strong> ${escapeHtml(p.why)}</div>
+          <div class="hint"><strong>Setup:</strong> ${escapeHtml(p.tips)}</div>
+        </div>`;
+    };
 
-    // Refine with high-entropy UA-CH architecture when supported by Chromium/Edge
+    const detectKeyAndLabels = (uaData) => {
+      let osLabel = isMobile ? 'Mobile OS' : isMac ? 'macOS' : isLinux ? 'Linux' : isCrOS ? 'ChromeOS' : isWin7 ? 'Windows 7/Vista' : isWin8 ? 'Windows 8/8.1' : isWin ? 'Windows 10' : 'Unknown';
+      let archLabel = is64Ua ? '64-bit (x64)' : isMobile ? 'ARM Mobile' : '32-bit (x86)';
+      let key = 'win10_64';
+
+      if (uaData) {
+        if (uaData.bitness === '64') archLabel = uaData.architecture === 'arm' ? '64-bit (ARM64)' : '64-bit (x64)';
+        else if (uaData.bitness === '32') archLabel = '32-bit (x86)';
+        const pv = parseInt((uaData.platformVersion || '0').split('.')[0], 10);
+        if (isWin && pv >= 13) osLabel = 'Windows 11';
+      }
+
+      if (isMobile || isCrOS) key = 'mobile';
+      else if (isMac || isLinux) key = 'mac_linux';
+      else if (isWin7) key = 'win7_32';
+      else if (archLabel.startsWith('32-bit')) key = 'win10_32';
+      else if (osLabel === 'Windows 11') key = 'win11_64';
+      else key = 'win10_64';
+
+      return { key, osLabel, archLabel };
+    };
+
+    const runRender = (uaData) => {
+      const auto = detectKeyAndLabels(uaData);
+      const chosen = (overrideSel && overrideSel.value !== 'auto') ? overrideSel.value : auto.key;
+      renderProfile(chosen, auto.osLabel, auto.archLabel);
+    };
+
+    let cachedUaData = null;
+    runRender(null);
+    if (overrideSel) overrideSel.addEventListener('change', () => runRender(cachedUaData));
+
     if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
-      navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness']).then((info) => {
-        if (info && info.bitness === '32') {
-          render('Windows 10 · 32-bit', 'PrintFlowExpress 32-bit Portable ZIP', '64-bit EXEs cannot run on 32-bit Windows. Use the 32-bit portable package bundled with SumatraPDF 32-bit.', 'Share_Windows10_32bit/PrintFlowExpress_Win10_32bit.zip');
-        }
+      navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'platformVersion']).then((info) => {
+        cachedUaData = info;
+        runRender(info);
       }).catch(() => {});
     }
   }
@@ -1243,20 +1338,74 @@
     else toast('Could not save protection settings', 'error');
   });
 
+  async function reverseGeocode(lat, lng) {
+    const addrEl = document.getElementById('geoAddress');
+    if (addrEl) addrEl.value = 'Looking up address…';
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`);
+      if (!r.ok) throw new Error('lookup failed');
+      const d = await r.json();
+      if (addrEl) addrEl.value = d.display_name || `${lat}, ${lng}`;
+    } catch (_e) {
+      if (addrEl) addrEl.value = `Detected coordinates (${lat}, ${lng})`;
+    }
+  }
+
   document.getElementById('useMyLocBtn')?.addEventListener('click', () => {
     if (!navigator.geolocation) {
       toast('Geolocation is not supported in this browser', 'error');
       return;
     }
+    const btn = document.getElementById('useMyLocBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Detecting…'; }
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        if (document.getElementById('geoLat')) document.getElementById('geoLat').value = pos.coords.latitude.toFixed(6);
-        if (document.getElementById('geoLng')) document.getElementById('geoLng').value = pos.coords.longitude.toFixed(6);
-        toast(`Shop location captured (±${Math.round(pos.coords.accuracy)} m)`);
+      async (pos) => {
+        const lat = pos.coords.latitude.toFixed(6);
+        const lng = pos.coords.longitude.toFixed(6);
+        if (document.getElementById('geoLat')) document.getElementById('geoLat').value = lat;
+        if (document.getElementById('geoLng')) document.getElementById('geoLng').value = lng;
+        await reverseGeocode(lat, lng);
+        if (btn) { btn.disabled = false; btn.textContent = '📍 Detect My Location'; }
+        toast(`Location & address captured (±${Math.round(pos.coords.accuracy)} m)`);
       },
-      () => toast('Could not read location — allow browser location permission', 'error'),
+      () => {
+        if (btn) { btn.disabled = false; btn.textContent = '📍 Detect My Location'; }
+        toast('Could not read location — allow browser location permission', 'error');
+      },
       { enableHighAccuracy: true, timeout: 10000 }
     );
+  });
+
+  document.getElementById('searchGeoAddrBtn')?.addEventListener('click', async () => {
+    const q = (document.getElementById('geoAddress')?.value || '').trim();
+    const box = document.getElementById('geoSearchResults');
+    if (!q || !box) { toast('Type a shop name or street address first', 'error'); return; }
+    box.style.display = 'block';
+    box.innerHTML = '<div class="hint" style="padding:0.65rem 0.85rem;">Searching locations…</div>';
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=${encodeURIComponent(q)}`);
+      const items = r.ok ? await r.json() : [];
+      if (!items.length) {
+        box.innerHTML = '<div class="hint" style="padding:0.65rem 0.85rem;">No matching locations found. Try a broader area or click Detect My Location.</div>';
+        return;
+      }
+      box.innerHTML = items.map((it) => `
+        <button type="button" class="geo-pick-btn" data-lat="${escapeHtml(it.lat)}" data-lon="${escapeHtml(it.lon)}" data-name="${escapeHtml(it.display_name)}"
+          style="display:block;width:100%;text-align:left;padding:0.6rem 0.85rem;border:0;border-bottom:1px solid var(--border);background:transparent;color:var(--text);cursor:pointer;font-size:0.84rem;">
+          📍 ${escapeHtml(it.display_name)}
+        </button>`).join('');
+      box.querySelectorAll('.geo-pick-btn').forEach((b) => {
+        b.addEventListener('click', () => {
+          document.getElementById('geoLat').value = Number(b.dataset.lat).toFixed(6);
+          document.getElementById('geoLng').value = Number(b.dataset.lon).toFixed(6);
+          document.getElementById('geoAddress').value = b.dataset.name;
+          box.style.display = 'none';
+          toast('Selected shop location — click Save Geofence');
+        });
+      });
+    } catch (_e) {
+      box.innerHTML = '<div class="hint" style="padding:0.65rem 0.85rem;">Location search unavailable right now.</div>';
+    }
   });
 
   document.getElementById('saveGeoBtn')?.addEventListener('click', async () => {
@@ -1266,6 +1415,7 @@
         geofence_enabled: document.getElementById('geoEnabled')?.checked || false,
         geofence_lat: document.getElementById('geoLat')?.value || '',
         geofence_lng: document.getElementById('geoLng')?.value || '',
+        geofence_address: document.getElementById('geoAddress')?.value || '',
         geofence_radius_m: document.getElementById('geoRadius')?.value || 50,
       }),
     });
@@ -1274,7 +1424,163 @@
     else toast(d.error || 'Could not save geofence', 'error');
   });
 
+  // First-Time Setup Card: check whether admin downloaded ZIP & agent is live
+  async function loadAgentSetupStatus() {
+    const card = document.getElementById('agentSetupCard');
+    const dlEl = document.getElementById('setupChkDl');
+    const liveEl = document.getElementById('setupChkLive');
+    const exeBtn = document.getElementById('downloadExeLink');
+    const dismissBtn = document.getElementById('dismissSetupBtn');
+    if (!card || !dlEl || !liveEl) return;
+    try {
+      const r = await fetch('/api/agent/setup-status');
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d.downloaded) {
+        dlEl.innerHTML = '✅ Step 1: Agent .bat file downloaded';
+        dlEl.style.color = 'var(--success)';
+      } else {
+        dlEl.innerHTML = '☐ Step 1: Agent .bat file not downloaded yet';
+        dlEl.style.color = 'var(--warning, #b45309)';
+      }
+      if (d.connected) {
+        liveEl.innerHTML = `✅ Step 2: Online &amp; Connected (${escapeHtml(d.agent_name || 'Printer PC')})`;
+        liveEl.style.color = 'var(--success)';
+        if (dismissBtn) dismissBtn.style.display = 'inline-flex';
+      } else {
+        liveEl.innerHTML = '☐ Step 2: Waiting for Print Agent to run';
+        liveEl.style.color = 'var(--text-muted)';
+      }
+      if (exeBtn && d.exe_download_url) {
+        exeBtn.href = d.exe_download_url;
+        exeBtn.style.display = 'inline-flex';
+      }
+    } catch (_e) {}
+  }
+  document.getElementById('downloadBundleBtn')?.addEventListener('click', () => {
+    setTimeout(loadAgentSetupStatus, 1800);
+  });
+  document.getElementById('dismissSetupBtn')?.addEventListener('click', () => {
+    const card = document.getElementById('agentSetupCard');
+    if (card) card.style.display = 'none';
+  });
+
+  // Voice Callout (Browser Speech Synthesis) for ready tokens
+  let voiceEnabled = false;
+  let announcedReadyTokens = new Set();
+  const voiceToggleBtn = document.getElementById('voiceToggleBtn');
+  try { voiceEnabled = localStorage.getItem('printflow_voice') === '1'; } catch (_e) {}
+  function updateVoiceBtn() {
+    if (voiceToggleBtn) voiceToggleBtn.textContent = voiceEnabled ? '🔊 Voice: ON' : '🔇 Voice: OFF';
+  }
+  function speakReady(token) {
+    if (!voiceEnabled || !('speechSynthesis' in window) || announcedReadyTokens.has(token)) return;
+    announcedReadyTokens.add(token);
+    try {
+      const spoken = String(token).split('').join(' ');
+      const u = new SpeechSynthesisUtterance(`Token ${spoken} is ready for pickup.`);
+      u.rate = 0.95;
+      window.speechSynthesis.speak(u);
+    } catch (_e) {}
+  }
+  updateVoiceBtn();
+  if (voiceToggleBtn) {
+    voiceToggleBtn.addEventListener('click', () => {
+      voiceEnabled = !voiceEnabled;
+      try { localStorage.setItem('printflow_voice', voiceEnabled ? '1' : '0'); } catch (_e) {}
+      updateVoiceBtn();
+      if (voiceEnabled && 'speechSynthesis' in window) {
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance('Voice callout enabled.'));
+      }
+    });
+  }
+
+  // Paper & Toner Counter
+  async function loadOpsCounters() {
+    try {
+      const r = await fetch('/api/ops/counters');
+      if (!r.ok) return;
+      const d = await r.json();
+      const pt = document.getElementById('cntPaperText');
+      const pb = document.getElementById('cntPaperBar');
+      const tt = document.getElementById('cntTonerText');
+      const tb = document.getElementById('cntTonerBar');
+      if (pt) pt.textContent = `${d.paper_remaining} / ${d.paper_capacity} sheets (${d.paper_pct}%)${d.low_paper ? ' ⚠ LOW' : ''}`;
+      if (pb) { pb.style.width = `${d.paper_pct}%`; pb.style.background = d.low_paper ? '#dc2626' : 'var(--primary)'; }
+      if (tt) tt.textContent = `${d.toner_remaining} / ${d.toner_capacity} pages (${d.toner_pct}%)${d.low_toner ? ' ⚠ LOW' : ''}`;
+      if (tb) { tb.style.width = `${d.toner_pct}%`; tb.style.background = d.low_toner ? '#dc2626' : '#0f766e'; }
+    } catch (_e) {}
+  }
+  document.getElementById('refillPaperBtn')?.addEventListener('click', async () => {
+    const r = await fetch('/api/ops/counters/refill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'paper', paper_capacity: 500 }) });
+    if (r.ok) { toast('Paper tray counter refilled to 500'); loadOpsCounters(); }
+  });
+  document.getElementById('refillTonerBtn')?.addEventListener('click', async () => {
+    const r = await fetch('/api/ops/counters/refill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'toner', toner_capacity: 1500 }) });
+    if (r.ok) { toast('Toner counter refilled to 1500'); loadOpsCounters(); }
+  });
+
+  // Live Customer Support Tickets
+  async function loadSupportTickets() {
+    const body = document.getElementById('supportTicketsBody');
+    if (!body) return;
+    try {
+      const r = await fetch('/api/ops/support');
+      if (!r.ok) return;
+      const d = await r.json();
+      const rows = d.tickets || [];
+      body.innerHTML = rows.length
+        ? rows.map((t) => `
+          <tr>
+            <td><span class="token-chip">${escapeHtml(t.token || 'GENERAL')}</span></td>
+            <td>${escapeHtml(t.issue_type)}</td>
+            <td>${escapeHtml(t.message)}</td>
+            <td><span class="badge ${t.status === 'resolved' ? 'badge-ready' : 'badge-queued'}">${escapeHtml(t.status)}</span></td>
+            <td>${t.status === 'open' ? `<button type="button" class="btn btn-primary btn-sm" data-res-sup="${t.id}">Resolve</button>` : '<span class="hint">Done</span>'}</td>
+          </tr>`).join('')
+        : '<tr><td colspan="5" class="hint" style="padding:1rem;text-align:center;">No open support issues.</td></tr>';
+      body.querySelectorAll('[data-res-sup]').forEach((b) => b.addEventListener('click', async () => {
+        await fetch(`/api/ops/support/${b.dataset.resSup}/resolve`, { method: 'POST' });
+        toast('Support ticket marked resolved');
+        loadSupportTickets();
+      }));
+    } catch (_e) {}
+  }
+  document.getElementById('refreshSupportBtn')?.addEventListener('click', loadSupportTickets);
+
+  // Live Print Agent Diagnostics & Error Log (individual per admin)
+  async function loadAgentLogs() {
+    const body = document.getElementById('agentLogsBody');
+    if (!body) return;
+    try {
+      const r = await fetch('/api/admin/agent-logs');
+      if (!r.ok) return;
+      const d = await r.json();
+      const rows = d.logs || [];
+      body.innerHTML = rows.length
+        ? rows.map((l) => {
+          const badge = l.level === 'error' ? 'badge-cancelled' : (l.level === 'warn' ? 'badge-queued' : 'badge-ready');
+          return `
+            <tr>
+              <td class="hint" style="white-space:nowrap;">${escapeHtml((l.created_at || '').replace('T', ' ').slice(0, 19))}</td>
+              <td><span class="badge ${badge}">${escapeHtml(l.level.toUpperCase())}</span></td>
+              <td><strong>${escapeHtml(l.event)}</strong></td>
+              <td>${escapeHtml(l.message)}${l.os_info ? `<div class="hint">${escapeHtml(l.os_info)}</div>` : ''}</td>
+            </tr>`;
+        }).join('')
+        : '<tr><td colspan="4" class="hint" style="padding:1rem;text-align:center;">No agent diagnostics reported yet — run your downloaded .bat file.</td></tr>';
+    } catch (_e) {}
+  }
+  document.getElementById('refreshAgentLogsBtn')?.addEventListener('click', loadAgentLogs);
+
   detectMasterDevice();
+  loadAgentSetupStatus();
+  loadAgentLogs();
+  loadOpsCounters();
+  loadSupportTickets();
+  setInterval(loadAgentSetupStatus, 10000);
+  setInterval(loadAgentLogs, 15000);
+  setInterval(loadSupportTickets, 15000);
   updateQr();
   updatePriceSimulator();
   loadPrinters();

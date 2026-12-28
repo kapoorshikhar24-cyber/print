@@ -31,6 +31,23 @@ CONFIG_FILE = BASE_DIR / "agent_config.json"
 QT_PRINT_SCRIPT = BASE_DIR / "qt_print.py"
 
 
+def _log(msg: str) -> None:
+    """Log safely in both console and hidden background (pythonw) modes."""
+    try:
+        log_file = BASE_DIR / "agent.log"
+        from datetime import datetime
+        line = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n"
+        with open(log_file, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except Exception:
+        pass
+    try:
+        if sys.stdout is not None:
+            print(msg, flush=True)
+    except Exception:
+        pass
+
+
 def load_agent_config(config_path: Path = CONFIG_FILE) -> dict:
     """Load local user configuration from agent_config.json (if present)."""
     defaults = {
@@ -164,40 +181,117 @@ def self_delete_agent(config_path: Path = CONFIG_FILE) -> None:
             pass
 
 
-def _print_local(pdf_path: Path, job: dict, printer: str, output_dir: Path) -> dict:
-    """Print silently on this PC using qt_print.py and wait for spooler confirmation."""
-    if not QT_PRINT_SCRIPT.is_file():
-        return {"ok": False, "error": "qt_print.py not found next to print_agent.py"}
-
-    out_pdf = output_dir / f"{job['token']}_{job['original_filename']}"
-    cmd = [
-        sys.executable,
-        str(QT_PRINT_SCRIPT),
-        "--file", str(pdf_path),
-        "--printer", printer,
-        "--output", str(out_pdf),
-        "--copies", str(max(1, int(job.get("copies", 1)))),
-        "--color", job.get("color_mode", "bw"),
-        "--sides", job.get("sides", "single"),
-        "--paper", job.get("paper_size", "A4"),
-        "--orientation", job.get("orientation", "portrait"),
-        "--wait-spooler",
+def _find_sumatra_exe() -> Path | None:
+    """Locate SumatraPDF.exe on any Windows 7/8/10/11 PC (32-bit or 64-bit)."""
+    candidates = [
+        BASE_DIR / "tools" / "SumatraPDF.exe",
+        BASE_DIR / "SumatraPDF.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "SumatraPDF" / "SumatraPDF.exe",
+        Path(os.environ.get("ProgramFiles", "")) / "SumatraPDF" / "SumatraPDF.exe",
+        Path(os.environ.get("ProgramFiles(x86)", "")) / "SumatraPDF" / "SumatraPDF.exe",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-    last_line = (proc.stdout or "").strip().splitlines()[-1] if (proc.stdout or "").strip() else ""
-    parsed = json.loads(last_line) if last_line.startswith("{") else {}
-    if proc.returncode == 0 and parsed.get("ok"):
-        return {
-            "ok": True,
-            "printer": parsed.get("printer") or printer or "System Default",
-            "method": "QtPdf Direct Print (Agent)",
-            "message": f"Confirmed printed on {parsed.get('printer') or printer or 'System Default'}",
-        }
-    return {
-        "ok": False,
-        "printer": printer or "System Default",
-        "error": parsed.get("error") or (proc.stderr or "Print failed on agent.").strip()[:250],
-    }
+    found_on_path = shutil.which("SumatraPDF.exe") or shutil.which("SumatraPDF")
+    if found_on_path:
+        candidates.insert(0, Path(found_on_path))
+    for p in candidates:
+        try:
+            if p and p.is_file():
+                return p
+        except OSError:
+            pass
+    return None
+
+
+def _print_local(pdf_path: Path, job: dict, printer: str, output_dir: Path) -> dict:
+    """Print silently on any Windows PC: SumatraPDF -> QtPdf (if installed) -> Windows print verb."""
+    target_printer = printer or "System Default"
+    copies = max(1, int(job.get("copies", 1)))
+    color_mode = str(job.get("color_mode") or "bw").lower()
+    sides = str(job.get("sides") or "single").lower()
+    orientation = str(job.get("orientation") or "portrait").lower()
+
+    # 1. Preferred universal engine: SumatraPDF (works on Win 7/8/10/11, 32-bit & 64-bit, zero Python deps)
+    sumatra = _find_sumatra_exe()
+    if sumatra is not None:
+        settings_parts = [f"{copies}x", "monochrome" if color_mode == "bw" else "color"]
+        if sides == "duplex-long":
+            settings_parts.append("duplexlong")
+        elif sides == "duplex-short":
+            settings_parts.append("duplexshort")
+        else:
+            settings_parts.append("simplex")
+        if orientation in ("portrait", "landscape"):
+            settings_parts.append(orientation)
+        cmd = [str(sumatra), "-silent", "-exit-when-done"]
+        if printer:
+            cmd.extend(["-print-to", printer])
+        else:
+            cmd.append("-print-to-default")
+        cmd.extend(["-print-settings", ",".join(settings_parts), str(pdf_path)])
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if proc.returncode == 0:
+                return {
+                    "ok": True,
+                    "printer": target_printer,
+                    "method": "SumatraPDF (Agent)",
+                    "message": f"Printed {copies} copy(s) via SumatraPDF on {target_printer}",
+                }
+        except Exception:
+            pass
+
+    # 2. Built-in QtPdf Direct Print (only if PySide6 is installed)
+    if QT_PRINT_SCRIPT.is_file():
+        try:
+            out_pdf = output_dir / f"{job['token']}_{job['original_filename']}"
+            cmd = [
+                sys.executable,
+                str(QT_PRINT_SCRIPT),
+                "--file", str(pdf_path),
+                "--printer", printer,
+                "--output", str(out_pdf),
+                "--copies", str(copies),
+                "--color", color_mode,
+                "--sides", sides,
+                "--paper", job.get("paper_size", "A4"),
+                "--orientation", orientation,
+                "--wait-spooler",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+            last_line = (proc.stdout or "").strip().splitlines()[-1] if (proc.stdout or "").strip() else ""
+            parsed = json.loads(last_line) if last_line.startswith("{") else {}
+            if proc.returncode == 0 and parsed.get("ok"):
+                return {
+                    "ok": True,
+                    "printer": parsed.get("printer") or target_printer,
+                    "method": "QtPdf Direct Print (Agent)",
+                    "message": f"Confirmed printed on {parsed.get('printer') or target_printer}",
+                }
+            # Fall through to Windows print verb if PySide6 isn't installed
+            err_text = (parsed.get("error") or proc.stderr or "").strip()
+            if "No module named 'PySide6'" not in err_text and err_text:
+                return {"ok": False, "printer": target_printer, "error": err_text[:250]}
+        except Exception:
+            pass
+
+    # 3. Universal Windows fallback: ShellExecute 'print' verb
+    if os.name == "nt" and hasattr(os, "startfile"):
+        try:
+            os.startfile(str(pdf_path), "print")  # type: ignore[attr-defined]
+            return {
+                "ok": True,
+                "printer": target_printer,
+                "method": "Windows Print Verb (Agent)",
+                "message": f"Sent to default Windows printer ({target_printer})",
+            }
+        except OSError as exc:
+            return {
+                "ok": False,
+                "printer": target_printer,
+                "error": f"No silent PDF print handler on this PC ({exc}). Install SumatraPDF (free, 32/64-bit).",
+            }
+
+    return {"ok": False, "printer": target_printer, "error": "Install SumatraPDF or PySide6 on this Windows PC."}
 
 
 def _verify_or_uninstall(server_url: str, admin_id: str, key: str, allow_self_delete: bool) -> bool:
@@ -245,6 +339,7 @@ def main() -> int:
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    print = _log  # noqa: A001  — safe in hidden background mode (pythonw)
     print(f"[print-agent] Started '{args.name}' -> polling {base} every {args.interval}s")
     print(f"[print-agent] Linked admin ID: {admin_id or '(not configured)'}")
     print(f"[print-agent] Target printer: {args.printer or 'System Default'}")
@@ -271,10 +366,17 @@ def main() -> int:
 
             token = job["token"]
             print(f"[print-agent] Claimed {token} ({job.get('original_filename')}) — printing...")
-            with tempfile.TemporaryDirectory() as tmp:
-                local_pdf = Path(tmp) / f"{token}.pdf"
-                _download_pdf(f"{base}{job['download_url']}", local_pdf, args.key)
-                result = _print_local(local_pdf, job, args.printer, output_dir)
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    local_pdf = Path(tmp) / f"{token}.pdf"
+                    _download_pdf(f"{base}{job['download_url']}", local_pdf, args.key)
+                    result = _print_local(local_pdf, job, args.printer, output_dir)
+            except Exception as dl_exc:
+                result = {
+                    "ok": False,
+                    "printer": args.printer or "System Default",
+                    "error": f"Could not download PDF from server: {dl_exc}",
+                }
 
             if result.get("ok"):
                 _post_json(f"{base}/api/agent/jobs/{token}/complete", result, args.key)

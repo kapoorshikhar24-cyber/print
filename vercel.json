@@ -14,5 +14,11 @@
       "src": "/(.*)",
       "dest": "api/index.py"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/nightly-cleanup",
+      "schedule": "30 17 * * *"
+    }
   ]
 }

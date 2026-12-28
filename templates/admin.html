@@ -79,6 +79,11 @@
         </button>
         {% endif %}
 
+        <button type="button" class="sb-link" data-panel="geofencing">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+          <span>Geofencing</span>
+        </button>
+
         {% if 'history' in _panels %}
         <button type="button" class="sb-link" data-panel="history">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -95,6 +100,15 @@
       </nav>
 
       <div class="sb-footer">
+        {% set _adm_user = session.get('admin_user') or 'admin' %}
+        {% set _adm_role = (session.get('admin_role') or 'admin') %}
+        <div class="sb-profile" title="Signed in as @{{ _adm_user }}">
+          <div class="sb-avatar" aria-hidden="true">{{ (_adm_user[:1] or 'A')|upper }}</div>
+          <div class="sb-profile-meta">
+            <div class="sb-profile-name">{{ settings.shop_name or _adm_user }}</div>
+            <div class="sb-profile-sub">@{{ _adm_user }} · {{ 'Operator' if _adm_role == 'sub_user' else 'Admin' }}</div>
+          </div>
+        </div>
         <a class="sb-link" href="{{ url_for('print_portal') }}" target="_blank">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           <span>Open User Flow</span>
@@ -117,6 +131,7 @@
           <button type="button" class="btn btn-secondary btn-sm" id="adminThemeBtn" title="Toggle Dark / Light Mode">☾ Dark</button>
           <span class="btn btn-secondary btn-sm" id="printerHealthPill" data-goto="printer" style="cursor:pointer;" title="Live Windows printer health">Printer: …</span>
           <button type="button" class="btn btn-secondary btn-sm" id="soundToggleBtn" title="Toggle sound alerts for new jobs &amp; errors">Alerts: ON</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="voiceToggleBtn" title="Announce ready tokens aloud using PC speaker">🔊 Voice: OFF</button>
           <button type="button" class="btn btn-secondary btn-sm" id="pauseQueueBtn" title="Pause or resume automated printing">Pause Queue</button>
           <button type="button" class="btn btn-secondary btn-sm" id="autoPrintPill" data-goto="printer" title="Open Printer Setup">Auto-Print: …</button>
           <button type="button" class="btn btn-secondary btn-sm" id="refreshBtn">Refresh</button>
@@ -133,6 +148,26 @@
         </div>
         <!-- PANEL 1: LIVE QUEUE -->
         <section class="panel active" id="panel-queue">
+          <!-- First-Time Setup Card: Download & Connect Printer Agent -->
+          <div class="card" id="agentSetupCard" style="margin-bottom:1.1rem;border:1.5px solid #c7d2fe;background:linear-gradient(135deg,#eef2ff 0%,var(--surface) 65%);">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
+              <div>
+                <div style="font-size:0.74rem;font-weight:800;text-transform:uppercase;letter-spacing:0.05em;color:var(--primary);">First-Time Setup · Printer PC</div>
+                <h2 class="card-title" style="margin:0.2rem 0 0.25rem;">Download &amp; Run Your Print Agent</h2>
+                <p class="card-sub" style="margin:0 0 0.65rem;">Download <strong>one single batch file</strong> containing everything (config + agent + auto-check) and double-click it on your printer PC (USB / Wi-Fi / Bluetooth).</p>
+                <div style="display:flex;gap:0.75rem;flex-wrap:wrap;font-size:0.84rem;font-weight:700;">
+                  <span id="setupChkDl" style="color:var(--text-muted);">☐ Step 1: Agent .bat file not downloaded yet</span>
+                  <span id="setupChkLive" style="color:var(--text-muted);">☐ Step 2: Waiting for Print Agent</span>
+                </div>
+              </div>
+              <div class="btn-row" style="align-items:center;flex-wrap:wrap;">
+                <a class="btn btn-primary" id="downloadBundleBtn" href="/api/agent/download/bat">⬇ Download Print Agent (.bat)</a>
+                <a class="btn btn-secondary btn-sm" id="downloadExeLink" href="#" target="_blank" style="display:none;">Download .EXE</a>
+                <button type="button" class="btn btn-secondary btn-sm" id="dismissSetupBtn" style="display:none;">Hide</button>
+              </div>
+            </div>
+          </div>
+
           <div class="kpi-grid">
             <div class="kpi-card">
               <div class="kpi-label"><span>Queued</span></div>
@@ -215,8 +250,9 @@
                   <label for="qrTargetUrl">Full Destination Link</label>
                   <input type="text" id="qrTargetUrl" readonly style="background: var(--surface-subtle);">
                 </div>
-                <div class="btn-row" style="margin-top: 0.35rem;">
+                <div class="btn-row" style="margin-top: 0.35rem; flex-wrap: wrap;">
                   <button type="button" class="btn btn-primary" id="copyUrlBtn">Copy Link</button>
+                  <a class="btn btn-primary" id="downloadQrSvgBtn" href="#" download="printflow-qr.svg" style="background:#0f766e;">Download SVG (Print Quality)</a>
                   <a class="btn btn-secondary" id="downloadQrBtn" href="#" download="printflow-qr.png">Download PNG</a>
                   <button type="button" class="btn btn-secondary" id="printPosterBtn">Print Poster</button>
                 </div>
@@ -415,25 +451,37 @@
 
             <div style="margin-top: 1.3rem; padding: 0.9rem 1rem; border-radius: 12px; background: var(--surface-subtle); border: 1px solid var(--border); font-size: 0.84rem; color: var(--text-muted);">
               <strong>Silent printing &amp; completion confirmation:</strong>
-              For virtual PDF/XPS printers (such as <em>Microsoft Print to PDF</em>), PrintFlow automatically writes output files to <code>printed_output/</code> with <strong>no Save As dialog</strong>.
-              For physical printers, it uses <strong>SumatraPDF</strong> (if installed) or built-in <strong>QtPdf Direct Print</strong>, and waits until the Windows print spooler confirms the current job is completed before starting the next job in the queue.
+              PrintFlow includes its own built-in native Windows engine (<strong>PrintFlowPrint.exe</strong>) embedded directly inside your <code>.bat</code> agent — <strong>no SumatraPDF or Python installation required</strong> on Windows 10/11.
+              For virtual PDF/XPS printers (such as <em>Microsoft Print to PDF</em>), output files are saved silently with <strong>no Save As dialog</strong>.
             </div>
           </div>
 
           <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Master Device Detector &amp; Portable Print Agent</h2>
-                <p class="card-sub">Automatically detects this PC's Windows version &amp; architecture and recommends the best USB print agent package.</p>
+                <h2 class="card-title">Master Device Detector &amp; Best Printing Software</h2>
+                <p class="card-sub">Detects OS version, CPU architecture, RAM, and browser to recommend the best silent printing engine &amp; agent.</p>
               </div>
               <span class="badge badge-printing" id="masterOsBadge">Detecting…</span>
             </div>
-            <div id="masterRecBox" style="padding:0.9rem 1rem;border-radius:12px;background:var(--surface-subtle);border:1px solid var(--border);margin-bottom:0.9rem;font-size:0.9rem;">
+            <div id="masterSpecGrid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:0.55rem;margin-bottom:0.85rem;"></div>
+            <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;margin-bottom:0.75rem;">
+              <label for="masterTargetOverride" class="hint" style="font-weight:700;margin:0;">Target printer PC:</label>
+              <select id="masterTargetOverride" style="max-width:270px;height:34px;font-size:0.82rem;padding:0 0.6rem;">
+                <option value="auto">Auto-detect this device</option>
+                <option value="win11_64">Windows 11 (64-bit)</option>
+                <option value="win10_64">Windows 10 (64-bit)</option>
+                <option value="win10_32">Windows 10 (32-bit)</option>
+                <option value="win7_32">Windows 7 / Vista (32-bit)</option>
+                <option value="mac_linux">macOS / Linux</option>
+              </select>
+            </div>
+            <div id="masterRecBox" style="padding:0.95rem 1rem;border-radius:12px;background:var(--surface-subtle);border:1px solid var(--border);margin-bottom:0.9rem;font-size:0.9rem;line-height:1.5;">
               Checking your device architecture…
             </div>
             <div class="btn-row" style="flex-wrap:wrap;gap:0.55rem;">
               <a class="btn btn-primary btn-sm" id="dlConfigBtn" href="/api/agent/download/config">Download Pre-Configured agent_config.json</a>
-              <span class="hint" id="masterAgentLive" style="align-self:center;">Master agent: checking…</span>
+              <span class="hint" id="masterAgentLive" style="align-self:center;">Check <strong>Admin → Printer</strong> for live status.</span>
             </div>
           </div>
 
@@ -519,23 +567,41 @@
           <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Geofencing (Distance Lock)</h2>
-                <p class="card-sub">Allow print submissions only from customers physically near your shop (blocks remote orders sent from home).</p>
+                <h2 class="card-title">Paper Tray &amp; Toner Counter</h2>
+                <p class="card-sub">Track remaining sheets &amp; toner with automatic low-level warnings.</p>
               </div>
-              <label class="switch" aria-label="Enable geofencing">
-                <input type="checkbox" id="geoEnabled" {{ 'checked' if settings.geofence_enabled == '1' else '' }}>
-                <span class="slider"></span>
-              </label>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="refillPaperBtn">Refill Paper (500)</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="refillTonerBtn">Refill Toner (1500)</button>
+              </div>
             </div>
-            <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr; margin-bottom: 0.9rem;">
-              <div class="field"><label for="geoLat">Shop Latitude</label><input type="text" id="geoLat" value="{{ settings.geofence_lat or '' }}" placeholder="e.g. 28.6139"></div>
-              <div class="field"><label for="geoLng">Shop Longitude</label><input type="text" id="geoLng" value="{{ settings.geofence_lng or '' }}" placeholder="e.g. 77.2090"></div>
-              <div class="field"><label for="geoRadius">Max Distance (meters)</label><input type="number" id="geoRadius" min="5" max="50000" value="{{ settings.geofence_radius_m or 50 }}"></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.85rem;">
+              <div style="padding:0.8rem;border:1px solid var(--border);border-radius:10px;background:var(--surface-subtle);">
+                <div class="hint">Paper Remaining</div>
+                <strong id="cntPaperText" style="font-size:1.15rem;">—</strong>
+                <div style="height:8px;border-radius:999px;background:#e2e8f0;overflow:hidden;margin-top:0.4rem;"><div id="cntPaperBar" style="height:100%;width:100%;background:var(--primary);"></div></div>
+              </div>
+              <div style="padding:0.8rem;border:1px solid var(--border);border-radius:10px;background:var(--surface-subtle);">
+                <div class="hint">Toner Remaining</div>
+                <strong id="cntTonerText" style="font-size:1.15rem;">—</strong>
+                <div style="height:8px;border-radius:999px;background:#e2e8f0;overflow:hidden;margin-top:0.4rem;"><div id="cntTonerBar" style="height:100%;width:100%;background:#0f766e;"></div></div>
+              </div>
             </div>
-            <div class="btn-row" style="align-items:center;">
-              <button type="button" class="btn btn-primary btn-sm" id="saveGeoBtn">Save Geofence</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="useMyLocBtn">Use My Current Location</button>
-              <span class="hint">Tip: Indoor phone GPS is typically ±15–50 m accurate.</span>
+          </div>
+
+          <div class="card" style="max-width: 760px; margin-top: 1.25rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Live Customer Support Tickets</h2>
+                <p class="card-sub">Issues reported by customers from the tracking page (paper jams, wrong prints, refunds).</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="refreshSupportBtn">Refresh</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Token</th><th>Type</th><th>Message</th><th>Status</th><th>Action</th></tr></thead>
+                <tbody id="supportTicketsBody"><tr><td colspan="5" class="hint" style="padding:1rem;text-align:center;">No open support issues.</td></tr></tbody>
+              </table>
             </div>
           </div>
 
@@ -585,12 +651,21 @@
                     </select>
                   </div>
                   <div class="field">
+                    <label for="brTemplate">Customer Portal Template</label>
+                    <select id="brTemplate" name="brand_template">
+                      {% for tpl_id, tpl_label in [('classic','Classic Clean'),('gradient','Gradient Header'),('minimal','Minimal Sharp'),('bold','Bold Rounded')] %}
+                      <option value="{{ tpl_id }}" {{ 'selected' if (branding and branding.brand_template == tpl_id) else '' }}>{{ tpl_label }}</option>
+                      {% endfor %}
+                    </select>
+                  </div>
+                  <div class="field">
                     <label for="brLogo">Shop Logo (PNG / JPG / WEBP)</label>
                     <input type="file" id="brLogo" name="logo" accept="image/png,image/jpeg,image/webp">
                   </div>
                 </div>
-                <div class="btn-row" style="margin-top:0.85rem;">
-                  <button type="submit" class="btn btn-primary">Save Branding &amp; Update QR</button>
+                <div class="btn-row" style="margin-top:0.85rem;flex-wrap:wrap;">
+                  <button type="submit" class="btn btn-primary">Save Branding &amp; Update Portal</button>
+                  <a class="btn btn-secondary" href="{{ url_for('print_portal', station=admin_user or 'Counter 1') }}" target="_blank">Preview My Customer Portal →</a>
                   <button type="button" class="btn btn-secondary" id="brRemoveLogoBtn">Remove Logo</button>
                 </div>
               </form>
@@ -664,6 +739,41 @@
           </div>
         </section>
 
+        <!-- PANEL: GEOFENCING (DISTANCE LOCK) -->
+        <section class="panel" id="panel-geofencing">
+          <div class="card" style="max-width: 760px;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Geofencing (Distance Lock)</h2>
+                <p class="card-sub">Allow print submissions only from customers physically near your shop (blocks remote orders sent from home).</p>
+              </div>
+              <label class="switch" aria-label="Enable geofencing">
+                <input type="checkbox" id="geoEnabled" {{ 'checked' if settings.geofence_enabled == '1' else '' }}>
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="btn-row" style="margin-bottom:0.85rem;flex-wrap:wrap;gap:0.55rem;align-items:center;">
+              <button type="button" class="btn btn-primary btn-sm" id="useMyLocBtn">📍 Detect My Location</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="searchGeoAddrBtn">Search Address</button>
+              <span class="hint">No manual coordinates needed — click Detect or search your shop address below.</span>
+            </div>
+            <div class="field" style="margin-bottom:0.85rem;">
+              <label for="geoAddress">Shop Location Address (in words)</label>
+              <input type="text" id="geoAddress" value="{{ settings.geofence_address or '' }}" placeholder="Click 'Detect My Location' or type your shop address &amp; click Search">
+              <div id="geoSearchResults" style="display:none;margin-top:0.4rem;border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden;"></div>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr 1fr 1fr; margin-bottom: 0.9rem;">
+              <div class="field"><label for="geoLat">Detected Latitude</label><input type="text" id="geoLat" value="{{ settings.geofence_lat or '' }}" placeholder="Auto-filled" readonly style="background:var(--surface-subtle);"></div>
+              <div class="field"><label for="geoLng">Detected Longitude</label><input type="text" id="geoLng" value="{{ settings.geofence_lng or '' }}" placeholder="Auto-filled" readonly style="background:var(--surface-subtle);"></div>
+              <div class="field"><label for="geoRadius">Max Distance (meters)</label><input type="number" id="geoRadius" min="5" max="50000" value="{{ settings.geofence_radius_m or 50 }}"></div>
+            </div>
+            <div class="btn-row" style="align-items:center;">
+              <button type="button" class="btn btn-primary btn-sm" id="saveGeoBtn">Save Geofence</button>
+              <span class="hint">Tip: Indoor phone GPS is typically ±15–50 m accurate.</span>
+            </div>
+          </div>
+        </section>
+
         <!-- PANEL 5: HISTORY & STORAGE -->
         <section class="panel" id="panel-history">
           <div class="kpi-grid" style="margin-bottom: 1.15rem;">
@@ -708,6 +818,22 @@
             <div style="display:flex;gap:0.6rem;align-items:center;flex-wrap:wrap;padding-top:0.5rem;border-top:1px solid var(--border);">
               <select id="backupSelect" style="max-width:300px;"><option value="">No backups yet</option></select>
               <button type="button" class="btn btn-secondary btn-sm" id="restoreBackupBtn">Restore Selected Backup</button>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom: 1.15rem;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Live Print Agent Diagnostics &amp; Error Log</h2>
+                <p class="card-sub">Shows exact issues reported by your PC's <code>.bat</code> agent (missing printer, legacy Windows, failed downloads, or print errors).</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="refreshAgentLogsBtn">Refresh Logs</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Time</th><th>Level</th><th>Event</th><th>Details &amp; PC OS</th></tr></thead>
+                <tbody id="agentLogsBody"><tr><td colspan="4" class="hint" style="padding:1rem;text-align:center;">Waiting for agent logs…</td></tr></tbody>
+              </table>
             </div>
           </div>
 
@@ -832,6 +958,7 @@
     window.PRINTFLOW_ALLOWED_PANELS = {{ (allowed_panels if allowed_panels is defined else ['queue','qr','pricing','printer','history','coupons','analytics','branding','schedule']) | tojson }};
     window.PRINTFLOW_ADMIN_USER = {{ (admin_user if admin_user is defined else 'admin') | tojson }};
   </script>
+  <script src="{{ url_for('static', filename='js/loading_overlay.js') }}"></script>
   <script src="{{ url_for('static', filename='js/admin.js') }}"></script>
 </body>
 </html>

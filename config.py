@@ -41,9 +41,22 @@ HOST = os.environ.get("PRINTFLOW_HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "5000"))
 DEBUG = os.environ.get("PRINTFLOW_DEBUG", "1").lower() in ("1", "true", "yes")
 def _resolve_secret_key() -> str:
-    env_key = os.environ.get("PRINTFLOW_SECRET", "").strip()
+    env_key = os.environ.get("PRINTFLOW_SECRET", "").strip() or os.environ.get("SECRET_KEY", "").strip()
     if env_key:
         return env_key
+    # On Vercel, every serverless instance has an isolated /tmp filesystem.
+    # Derive a consistent key across instances from stable Vercel project env vars
+    # so logins don't immediately return "Login required." when hitting a second instance.
+    # (Always set PRINTFLOW_SECRET in Vercel Project Settings for production security.)
+    if IS_VERCEL:
+        import hashlib
+        seed = (
+            os.environ.get("VERCEL_PROJECT_PRODUCTION_URL")
+            or os.environ.get("VERCEL_PROJECT_ID")
+            or os.environ.get("VERCEL_URL")
+            or "printflow-vercel-default-seed"
+        )
+        return hashlib.sha256(f"printflow-session::{seed}".encode("utf-8")).hexdigest()
     # Persist a local secret file so desktop restarts don't log out admins.
     secret_file = DATA_DIR / ".secret_key"
     try:

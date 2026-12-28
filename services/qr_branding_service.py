@@ -204,3 +204,101 @@ def generate_branded_qr_png(
     buf = io.BytesIO()
     card.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _xml_esc(text: str) -> str:
+    return (
+        (text or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def generate_branded_qr_svg(
+    data: str,
+    *,
+    shop_name: str = "",
+    station_label: str = "",
+    brand_color: str = "#4f46e5",
+    accent_color: str = "#0f172a",
+    pattern: str = "rounded",
+) -> bytes:
+    """Return crisp infinite-resolution vector SVG bytes for print-quality branded QR posters."""
+    fg = "#%02x%02x%02x" % _parse_hex_color(brand_color, (79, 70, 229))
+    accent = "#%02x%02x%02x" % _parse_hex_color(accent_color, (15, 23, 42))
+    pat = pattern if pattern in VALID_PATTERNS else "rounded"
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_H,
+        box_size=10,
+        border=2,
+    )
+    qr.add_data(data)
+    qr.make(fit=True)
+    matrix = qr.get_matrix()
+    n = len(matrix)
+    border = 2
+    cell = 10
+    qr_side = (n + border * 2) * cell
+
+    clean_name = (shop_name or "").strip()[:36]
+    clean_station = (station_label or "").strip()[:36]
+    has_card = bool(clean_name or clean_station)
+
+    pad_x = 24 if has_card else 0
+    header_h = 54 if clean_name else (18 if has_card else 0)
+    footer_h = 44 if clean_station else (20 if has_card else 0)
+    card_w = qr_side + pad_x * 2
+    card_h = header_h + qr_side + footer_h
+
+    parts: list[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {card_w} {card_h}" width="{card_w}" height="{card_h}" shape-rendering="geometricPrecision">',
+        f'<rect x="0" y="0" width="{card_w}" height="{card_h}" rx="18" fill="#ffffff"/>',
+    ]
+
+    if has_card:
+        parts.append(f'<rect x="3" y="3" width="{card_w - 6}" height="{card_h - 6}" rx="16" fill="none" stroke="{fg}" stroke-width="4"/>')
+        if clean_name:
+            parts.append(f'<rect x="10" y="10" width="{card_w - 20}" height="{header_h - 14}" rx="10" fill="{fg}"/>')
+            parts.append(
+                f'<text x="{card_w / 2:.1f}" y="{10 + (header_h - 14) / 2 + 6:.1f}" '
+                f'font-family="Inter,Segoe UI,Arial,sans-serif" font-size="20" font-weight="800" '
+                f'fill="#ffffff" text-anchor="middle">{_xml_esc(clean_name)}</text>'
+            )
+
+    ox = pad_x
+    oy = header_h
+    pad = 1.4
+    for r in range(n):
+        for c in range(n):
+            if not matrix[r][c]:
+                continue
+            x = ox + (c + border) * cell
+            y = oy + (r + border) * cell
+            is_finder = _is_finder_module(r, c, n)
+            col = accent if is_finder else fg
+            if pat == "dots" and not is_finder:
+                parts.append(f'<circle cx="{x + cell / 2:.1f}" cy="{y + cell / 2:.1f}" r="{(cell / 2) - pad:.2f}" fill="{col}"/>')
+            elif pat == "rounded":
+                parts.append(f'<rect x="{x}" y="{y}" width="{cell}" height="{cell}" rx="3" fill="{col}"/>')
+            elif pat == "gapped":
+                parts.append(f'<rect x="{x + pad:.1f}" y="{y + pad:.1f}" width="{cell - pad * 2:.1f}" height="{cell - pad * 2:.1f}" fill="{col}"/>')
+            elif pat == "vertical" and not is_finder:
+                parts.append(f'<rect x="{x + pad:.1f}" y="{y}" width="{cell - pad * 2:.1f}" height="{cell}" rx="2" fill="{col}"/>')
+            elif pat == "horizontal" and not is_finder:
+                parts.append(f'<rect x="{x}" y="{y + pad:.1f}" width="{cell}" height="{cell - pad * 2:.1f}" rx="2" fill="{col}"/>')
+            else:
+                parts.append(f'<rect x="{x}" y="{y}" width="{cell}" height="{cell}" fill="{col}"/>')
+
+    if clean_station:
+        parts.append(
+            f'<text x="{card_w / 2:.1f}" y="{header_h + qr_side + footer_h / 2 + 5:.1f}" '
+            f'font-family="Inter,Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" '
+            f'fill="{accent}" text-anchor="middle">SCAN TO PRINT · {_xml_esc(clean_station)}</text>'
+        )
+
+    parts.append("</svg>")
+    return "\n".join(parts).encode("utf-8")

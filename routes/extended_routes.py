@@ -22,7 +22,8 @@ ext_bp = Blueprint("extended", __name__)
 
 def init_extended_tables(db_path: Path) -> None:
     """Create extended tables (coupons) safely without altering existing rows."""
-    conn = sqlite3.connect(db_path)
+    from services.db_adapter import connect_db
+    conn = connect_db(db_path)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS coupons (

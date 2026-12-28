@@ -49,7 +49,8 @@ PANEL_LABELS: dict[str, str] = {
 def init_saas_tables(db_path: Path) -> None:
     """Create and migrate saas_users and stations tables safely (idempotent)."""
     BRANDING_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    from services.db_adapter import connect_db
+    conn = connect_db(db_path)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS saas_users (
@@ -80,11 +81,15 @@ def init_saas_tables(db_path: Path) -> None:
         ("brand_accent", "TEXT NOT NULL DEFAULT '#0f172a'"),
         ("brand_logo", "TEXT NOT NULL DEFAULT ''"),
         ("qr_pattern", "TEXT NOT NULL DEFAULT 'rounded'"),
+        ("brand_template", "TEXT NOT NULL DEFAULT 'classic'"),
         ("schedule_enabled", "INTEGER NOT NULL DEFAULT 0"),
         ("online_time", "TEXT NOT NULL DEFAULT '09:00'"),
         ("offline_time", "TEXT NOT NULL DEFAULT '21:00'"),
         ("open_days", "TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6'"),
         ("offline_message", "TEXT NOT NULL DEFAULT ''"),
+        ("agent_downloaded_at", "TEXT NOT NULL DEFAULT ''"),
+        ("account_uid", "TEXT NOT NULL DEFAULT ''"),
+        ("recreated_gen", "INTEGER NOT NULL DEFAULT 1"),
     )
     for col, spec in migrations:
         if col not in existing_cols:
@@ -115,6 +120,20 @@ def init_saas_tables(db_path: Path) -> None:
             snapshot_json TEXT NOT NULL,
             deleted_by TEXT NOT NULL DEFAULT 'super_admin',
             deleted_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_admin TEXT NOT NULL,
+            agent_name TEXT NOT NULL DEFAULT '',
+            level TEXT NOT NULL DEFAULT 'info',
+            event TEXT NOT NULL DEFAULT '',
+            message TEXT NOT NULL DEFAULT '',
+            os_info TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
         )
         """
     )
@@ -285,9 +304,14 @@ def get_shop_branding(
     """Return effective branding dict for a shop/station, falling back to global settings."""
     owner_user = (admin_username or "").strip()
     if not owner_user and station_slug:
-        st = db.execute("SELECT owner_admin FROM stations WHERE slug = ?", (_slugify(station_slug),)).fetchone()
+        st = db.execute("SELECT owner_admin FROM stations WHERE lower(slug) = lower(?)", (_slugify(station_slug),)).fetchone()
         if st:
             owner_user = st["owner_admin"]
+        else:
+            # Also allow linking a customer portal directly via ?station=<admin_username>
+            direct = db.execute("SELECT username FROM saas_users WHERE lower(username) = lower(?)", (station_slug.strip(),)).fetchone()
+            if direct:
+                owner_user = direct["username"]
 
     row = None
     if owner_user:
@@ -302,6 +326,7 @@ def get_shop_branding(
     accent = "#0f172a"
     logo = ""
     pattern = "rounded"
+    template = "classic"
 
     if row is not None:
         if (row["brand_shop_name"] or "").strip():
@@ -318,6 +343,8 @@ def get_shop_branding(
             logo = row["brand_logo"].strip()
         if (row["qr_pattern"] or "").strip() in VALID_PATTERNS:
             pattern = row["qr_pattern"].strip()
+        if "brand_template" in row.keys() and (row["brand_template"] or "").strip() in ("classic", "gradient", "minimal", "bold"):
+            template = row["brand_template"].strip()
 
     logo_url = f"/api/saas/branding/logo/{logo}" if logo else ""
     return {
@@ -329,6 +356,8 @@ def get_shop_branding(
         "brand_logo": logo,
         "brand_logo_url": logo_url,
         "qr_pattern": pattern,
+        "brand_template": template,
+        "portal_url": f"/print?station={owner_user}" if owner_user else "/print",
     }
 
 
@@ -556,9 +585,7 @@ def superadmin_dashboard():
     if session.get("admin_role", "super_admin") != "super_admin":
         return redirect(url_for("admin_dashboard"))
     settings = pf.get_settings()
-    lan_ip = pf.get_lan_ip()
-    port = request.host.split(":")[-1] if ":" in request.host else "5000"
-    default_base = str(settings.get("qr_base_url") or f"{request.scheme}://{lan_ip}:{port}").rstrip("/")
+    default_base = str(settings.get("qr_base_url") or pf.get_public_base_url()).rstrip("/")
     return render_template(
         "superadmin.html",
         settings=settings,
@@ -587,6 +614,8 @@ def api_saas_admins():
                     "email": r["email"] or "",
                     "phone": r["phone"] or "",
                     "address": r["address"] if "address" in r.keys() else "",
+                    "account_uid": (r["account_uid"] if "account_uid" in r.keys() else "") or "",
+                    "recreated_gen": int(r["recreated_gen"] or 1) if "recreated_gen" in r.keys() else 1,
                     "is_active": bool(r["is_active"]),
                     "approval_status": r["approval_status"] or "approved",
                     "allowed_panels": parse_allowed_panels(r["allowed_panels"] or ""),
@@ -597,6 +626,7 @@ def api_saas_admins():
                     "schedule_enabled": bool(r["schedule_enabled"]),
                     "online_time": r["online_time"] or "09:00",
                     "offline_time": r["offline_time"] or "21:00",
+                    "offline_message": r["offline_message"] or "",
                     "created_at": r["created_at"],
                 }
                 for r in rows
@@ -618,18 +648,33 @@ def api_saas_admins():
     if exists:
         return jsonify({"error": f"Admin '{username}' already exists."}), 409
 
+    # Enforce strict single-Super-Admin policy: always create role='admin' here.
+    if str(payload.get("role") or "").strip().lower() == "super_admin":
+        return jsonify({"error": "Only one Super Admin account is allowed."}), 403
+    root_admin = str(pf.get_settings().get("admin_username") or "admin").strip().lower()
+    if username.lower() == root_admin:
+        return jsonify({"error": "That username is reserved for Super Admin."}), 409
+
     now = datetime.now(timezone.utc).isoformat()
+    # Assign a unique account_uid and generation counter so recreating the same
+    # username/name is always clearly distinguishable from previously deleted records.
+    prev_deleted = db.execute(
+        "SELECT COUNT(*) FROM deleted_admins_archive WHERE lower(username) = lower(?)",
+        (username,),
+    ).fetchone()[0]
+    recreated_gen = int(prev_deleted or 0) + 1
+    account_uid = f"ADM-{secrets.token_hex(3).upper()}"
     db.execute(
         """
         INSERT INTO saas_users (
             username, display_name, password_hash, role, parent_admin,
             is_active, qr_payment_enabled, approval_status, brand_shop_name,
-            email, phone, address, created_at
-        ) VALUES (?, ?, ?, 'admin', 'super_admin', 1, 0, 'approved', ?, ?, ?, ?, ?)
+            email, phone, address, account_uid, recreated_gen, created_at
+        ) VALUES (?, ?, ?, 'admin', 'super_admin', 1, 0, 'approved', ?, ?, ?, ?, ?, ?, ?)
         """,
-        (username, display_name, generate_password_hash(password), display_name, email, phone, address, now),
+        (username, display_name, generate_password_hash(password), display_name, email, phone, address, account_uid, recreated_gen, now),
     )
-    pf.log_print_event(db, "SYSTEM", "admin_onboard", f"Super Admin created admin '{username}' ({display_name})")
+    pf.log_print_event(db, "SYSTEM", "admin_onboard", f"Super Admin created admin '{username}' ({account_uid}, gen #{recreated_gen})")
     db.commit()
     return jsonify({
         "ok": True,
@@ -638,6 +683,8 @@ def api_saas_admins():
         "email": email,
         "phone": phone,
         "address": address,
+        "account_uid": account_uid,
+        "recreated_gen": recreated_gen,
         "is_active": True,
         "login_url": "/admin/login",
     }), 201
@@ -660,6 +707,471 @@ def api_saas_admin_toggle(username: str):
     pf.log_print_event(db, "SYSTEM", "admin_status", f"Admin '{row['username']}' {'activated' if new_active else 'deactivated'}")
     db.commit()
     return jsonify({"ok": True, "username": row["username"], "is_active": bool(new_active)})
+
+
+@saas_bp.route("/api/agent/log", methods=["POST"])
+def api_agent_log_ingest():
+    """Receive live startup diagnostics, warnings, and errors directly from a shop's .bat agent."""
+    pf = _pf()
+    if not pf._verify_agent_key():
+        return jsonify({"error": "Invalid agent key."}), 401
+    payload = request.get_json(silent=True) or {}
+    owner_admin = str(payload.get("admin_id") or payload.get("owner_admin") or "").strip()[:60]
+    if not owner_admin:
+        return jsonify({"error": "admin_id is required."}), 400
+    agent_name = str(payload.get("agent_name") or "").strip()[:80]
+    level = str(payload.get("level") or "info").strip().lower()
+    if level not in ("info", "warn", "error"):
+        level = "info"
+    event = str(payload.get("event") or "status").strip()[:60]
+    message = str(payload.get("message") or "").strip()[:400]
+    os_info = str(payload.get("os_info") or "").strip()[:160]
+    now = datetime.now(timezone.utc).isoformat()
+    db = pf.get_db()
+    db.execute(
+        """
+        INSERT INTO agent_logs (owner_admin, agent_name, level, event, message, os_info, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (owner_admin, agent_name, level, event, message, os_info, now),
+    )
+    if level in ("warn", "error"):
+        pf.log_print_event(db, f"AGENT:{owner_admin}", f"agent_{event}", f"[{level.upper()}] {message}", agent_name, "Batch Agent")
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@saas_bp.route("/api/admin/agent-logs")
+def api_admin_agent_logs():
+    """Return agent diagnostics & errors strictly scoped to the logged-in admin (Super Admin sees all)."""
+    err = _require_saas_admin()
+    if err:
+        return err
+    pf = _pf()
+    db = pf.get_db()
+    role = str(session.get("admin_role") or "")
+    cur_user = str(session.get("admin_user") or "").strip()
+    parent = str(session.get("admin_parent") or "").strip()
+    owner = parent if (role == "sub_user" and parent) else cur_user
+
+    if role == "super_admin":
+        filter_admin = (request.args.get("admin") or "").strip()
+        if filter_admin:
+            rows = db.execute(
+                "SELECT * FROM agent_logs WHERE lower(owner_admin) = lower(?) ORDER BY id DESC LIMIT 100",
+                (filter_admin,),
+            ).fetchall()
+        else:
+            rows = db.execute("SELECT * FROM agent_logs ORDER BY id DESC LIMIT 100").fetchall()
+    else:
+        rows = db.execute(
+            "SELECT * FROM agent_logs WHERE lower(owner_admin) = lower(?) ORDER BY id DESC LIMIT 100",
+            (owner,),
+        ).fetchall()
+
+    return jsonify({
+        "logs": [
+            {
+                "id": r["id"],
+                "owner_admin": r["owner_admin"],
+                "agent_name": r["agent_name"],
+                "level": r["level"],
+                "event": r["event"],
+                "message": r["message"],
+                "os_info": r["os_info"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+    })
+
+
+@saas_bp.route("/api/agent/setup-status")
+def api_agent_setup_status():
+    """Return whether the logged-in admin has downloaded the agent bundle and whether it is live."""
+    err = _require_saas_admin()
+    if err:
+        return err
+    pf = _pf()
+    db = pf.get_db()
+    username = str(session.get("admin_user") or "").strip()
+    row = db.execute("SELECT agent_downloaded_at FROM saas_users WHERE lower(username) = lower(?)", (username,)).fetchone()
+    downloaded_at = ""
+    if row is not None and "agent_downloaded_at" in row.keys():
+        downloaded_at = str(row["agent_downloaded_at"] or "").strip()
+    elif not row:
+        downloaded_at = str(pf.get_settings().get("agent_downloaded_at") or "").strip()
+
+    s = pf.get_settings()
+    last_seen = str(s.get("agent_last_seen") or "").strip()
+    connected = False
+    age_s: float | None = None
+    if last_seen:
+        try:
+            dt = datetime.fromisoformat(last_seen)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_s = (datetime.now(timezone.utc) - dt).total_seconds()
+            connected = age_s <= 60
+        except Exception:
+            pass
+
+    import os
+    exe_url = (os.environ.get("AGENT_EXE_DOWNLOAD_URL") or "").strip()
+    return jsonify({
+        "admin_user": username,
+        "downloaded": bool(downloaded_at),
+        "downloaded_at": downloaded_at,
+        "connected": connected,
+        "agent_name": str(s.get("agent_name") or ""),
+        "heartbeat_age_s": round(age_s, 1) if age_s is not None else None,
+        "print_mode": str(s.get("print_mode", "server")),
+        "exe_download_url": exe_url,
+    })
+
+
+@saas_bp.route("/api/agent/download/bat")
+@saas_bp.route("/api/agent/download/bundle")
+def api_agent_download_bundle():
+    """Generate and serve ONE self-contained PrintFlow_Agent_<username>.bat file.
+
+    Embeds agent_config.json, print_agent.py, and qt_print.py inside the single
+    batch file (decoded at runtime into %TEMP%), so the user only downloads and
+    double-clicks one single file — no ZIP extraction required.
+    """
+    err = _require_saas_admin()
+    if err:
+        return err
+    import base64
+    import io
+    from flask import send_file
+
+    pf = _pf()
+    db = pf.get_db()
+    username = str(session.get("admin_user") or "admin").strip()
+    now = datetime.now(timezone.utc).isoformat()
+    row = db.execute("SELECT id FROM saas_users WHERE lower(username) = lower(?)", (username,)).fetchone()
+    if row is not None:
+        db.execute("UPDATE saas_users SET agent_downloaded_at = ? WHERE id = ?", (now, row["id"]))
+    else:
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('agent_downloaded_at', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (now,),
+        )
+    if config.IS_VERCEL:
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('print_mode', 'agent') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        )
+    pf.log_print_event(db, "SYSTEM", "agent_downloaded", f"Admin '{username}' downloaded single .bat Print Agent")
+    db.commit()
+
+    server_url = request.host_url.rstrip("/")
+    agent_key = str(pf.get_settings().get("agent_key") or "")
+    safe_user = _clean_username(username) or "admin"
+
+    cfg_bytes = json.dumps({
+        "server": server_url,
+        "admin_id": username,
+        "printer": "",
+        "name": f"{username}-pc",
+        "key": agent_key,
+        "interval": 5.0,
+        "check_interval": 60.0,
+        "self_delete": True,
+    }, indent=2).encode("utf-8")
+
+    def _b64_lines(prefix: str, data_bytes: bytes) -> list[str]:
+        """Split Base64 into short <=72-char comment lines to stay far under cmd.exe's 8191-char limit."""
+        if not data_bytes:
+            return []
+        b64 = base64.b64encode(data_bytes).decode("ascii")
+        return [f"::{prefix}:{b64[i:i+72]}" for i in range(0, len(b64), 72)]
+
+    pa_path = config.BASE_DIR / "print_agent.py"
+    qt_path = config.BASE_DIR / "qt_print.py"
+    pfe_path = config.BASE_DIR / "native_print_engine" / "PrintFlowPrint.exe"
+    if not pfe_path.is_file():
+        pfe_path = config.BASE_DIR / "Share_Agent" / "PrintFlowPrint.exe"
+    pa_bytes = pa_path.read_bytes() if pa_path.is_file() else b""
+    qt_bytes = qt_path.read_bytes() if qt_path.is_file() else b""
+    pfe_bytes = pfe_path.read_bytes() if pfe_path.is_file() else b""
+
+    # Pure ZERO-PYTHON PowerShell Print Agent with live diagnostics & error reporting to Admin website
+    ps_agent_src = f"""$ErrorActionPreference = 'Continue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$WorkDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$CfgPath = Join-Path $WorkDir 'agent_config.json'
+$LogPath = Join-Path $WorkDir 'agent.log'
+$OsCaption = ''
+$OsArch = if ([Environment]::Is64BitOperatingSystem) {{ '64-bit' }} else {{ '32-bit' }}
+try {{
+  $osObj = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+  $OsCaption = "$($osObj.Caption) ($($osObj.Version)) [$OsArch]"
+}} catch {{
+  $OsCaption = "Windows $([Environment]::OSVersion.Version.ToString()) [$OsArch]"
+}}
+
+function Write-Log($m, $lvl = 'info') {{
+  $line = "[$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))] [$($lvl.ToUpper())] $m"
+  Write-Host $line
+  try {{ Add-Content -Path $LogPath -Value $line }} catch {{}}
+}}
+
+if (-not (Test-Path $CfgPath)) {{
+  Write-Log 'Missing agent_config.json! Re-download the .bat file from your Admin Home Page.' 'error'
+  Read-Host 'Press Enter to exit'
+  exit 1
+}}
+try {{
+  $cfg = Get-Content $CfgPath -Raw | ConvertFrom-Json
+}} catch {{
+  Write-Log "Corrupted agent_config.json: $($_.Exception.Message)" 'error'
+  Read-Host 'Press Enter to exit'
+  exit 1
+}}
+
+$Base = ($cfg.server).TrimEnd('/')
+$AdminId = $cfg.admin_id
+$AgentName = if ($cfg.name) {{ $cfg.name }} else {{ $env:COMPUTERNAME }}
+$Key = if ($cfg.key) {{ $cfg.key }} else {{ '' }}
+$Interval = if ($cfg.interval) {{ [int]$cfg.interval }} else {{ 5 }}
+$Headers = @{{}}
+if ($Key) {{ $Headers['X-Agent-Key'] = $Key }}
+
+function Send-RemoteLog($lvl, $evt, $msg) {{
+  try {{
+    $payload = @{{
+      admin_id = $AdminId
+      agent_name = $AgentName
+      level = $lvl
+      event = $evt
+      message = $msg
+      os_info = $OsCaption
+    }} | ConvertTo-Json -Compress
+    Invoke-RestMethod -Method Post -Uri "$Base/api/agent/log" -Headers $Headers -ContentType 'application/json' -Body $payload -TimeoutSec 10 | Out-Null
+  }} catch {{}}
+}}
+
+function Find-PrintFlowPrint {{
+  $paths = @(
+    (Join-Path $WorkDir 'PrintFlowPrint.exe'),
+    (Join-Path $WorkDir 'tools\\PrintFlowPrint.exe')
+  )
+  foreach ($p in $paths) {{ if ($p -and (Test-Path $p)) {{ return $p }} }}
+  return $null
+}}
+
+function Find-Sumatra {{
+  $paths = @(
+    (Join-Path $WorkDir 'tools\\SumatraPDF.exe'),
+    (Join-Path $WorkDir 'SumatraPDF.exe'),
+    "$env:LOCALAPPDATA\\SumatraPDF\\SumatraPDF.exe",
+    "$env:ProgramFiles\\SumatraPDF\\SumatraPDF.exe",
+    "${{env:ProgramFiles(x86)}}\\SumatraPDF\\SumatraPDF.exe"
+  )
+  foreach ($p in $paths) {{ if ($p -and (Test-Path $p)) {{ return $p }} }}
+  $cmd = Get-Command 'SumatraPDF.exe' -ErrorAction SilentlyContinue
+  if ($cmd) {{ return $cmd.Source }}
+  return $null
+}}
+
+Write-Log "ZERO-PYTHON PrintFlow Agent started on $OsCaption"
+Write-Log "Server: $Base | Admin: $AdminId | Agent: $AgentName"
+
+# Startup compatibility & hardware diagnostics reported straight to Admin website
+$winMajor = [Environment]::OSVersion.Version.Major
+if ($winMajor -lt 10) {{
+  $msg = "Legacy Windows detected ($OsCaption). Silent printing works best with SumatraPDF 3.3.3 (32-bit)."
+  Write-Log $msg 'warn'
+  Send-RemoteLog 'warn' 'legacy_windows' $msg
+}}
+
+$DefaultPrinter = $null
+try {{
+  $prn = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object {{ $_.Default -eq $true }} | Select-Object -First 1
+  if ($prn) {{ $DefaultPrinter = $prn.Name }}
+}} catch {{}}
+
+if (-not $DefaultPrinter) {{
+  $msg = "No Default Printer is set in Windows! Go to Settings -> Printers & scanners -> Set as default."
+  Write-Log $msg 'error'
+  Send-RemoteLog 'error' 'printer_missing' $msg
+}} else {{
+  Write-Log "Default printer detected: $DefaultPrinter"
+}}
+
+$pfeInit = Find-PrintFlowPrint
+$sumatraInit = Find-Sumatra
+if ($pfeInit -and $winMajor -ge 10) {{
+  Write-Log "Built-in PrintFlowPrint native engine ready: $pfeInit"
+}} elseif (-not $sumatraInit) {{
+  $msg = "PrintFlowPrint requires Windows 10/11. Install SumatraPDF on legacy Windows (falling back to Windows print verb)."
+  Write-Log $msg 'warn'
+  Send-RemoteLog 'warn' 'sumatra_missing' $msg
+}} else {{
+  Write-Log "Silent PDF engine ready: $sumatraInit"
+}}
+
+$activeEngineName = if ($pfeInit -and $winMajor -ge 10) {{ 'PrintFlowPrint (Native)' }} elseif ($sumatraInit) {{ 'SumatraPDF' }} else {{ 'WindowsPrint' }}
+Send-RemoteLog 'info' 'agent_started' "Agent online (Printer: $(if($DefaultPrinter){{$DefaultPrinter}}else{{'NONE'}}), Engine: $activeEngineName)"
+
+$LastCheck = (Get-Date).AddMinutes(-5)
+while ($true) {{
+  try {{
+    if (((Get-Date) - $LastCheck).TotalSeconds -ge 60) {{
+      $LastCheck = Get-Date
+      try {{
+        $st = Invoke-RestMethod -Uri "$Base/api/agent/admin-status?username=$AdminId" -Headers $Headers -TimeoutSec 10
+        if ($st.should_uninstall -eq $true) {{
+          Write-Log "ADMIN INACTIVE: $($st.reason) - removing local agent config." 'error'
+          Send-RemoteLog 'warn' 'admin_inactive' $st.reason
+          Remove-Item "$CfgPath" -Force -ErrorAction SilentlyContinue
+          exit 0
+        }}
+      }} catch {{}}
+    }}
+
+    $body = @{{ agent_name = $AgentName }} | ConvertTo-Json -Compress
+    $resp = Invoke-RestMethod -Method Post -Uri "$Base/api/agent/next" -Headers $Headers -ContentType 'application/json' -Body $body -TimeoutSec 20
+    if (-not $resp.job) {{ Start-Sleep -Seconds ([Math]::Max(2, $Interval)); continue }}
+
+    $job = $resp.job
+    $tok = $job.token
+    Write-Log "Claimed $tok ($($job.original_filename)) - downloading PDF..."
+    $tmpPdf = Join-Path $env:TEMP "$tok.pdf"
+    try {{
+      Invoke-WebRequest -Uri "$Base$($job.download_url)" -Headers $Headers -OutFile $tmpPdf -TimeoutSec 60 -UseBasicParsing
+      if (-not (Test-Path $tmpPdf) -or (Get-Item $tmpPdf).Length -eq 0) {{
+        throw 'Downloaded PDF file is empty or missing.'
+      }}
+      $pfe = Find-PrintFlowPrint
+      $sumatra = Find-Sumatra
+      if ($pfe -and $winMajor -ge 10) {{
+        $copies = if ($job.copies) {{ [Math]::Max(1, [int]$job.copies) }} else {{ 1 }}
+        $colorMode = if ($job.color_mode -eq 'color') {{ 'color' }} else {{ 'bw' }}
+        $sidesMode = if ($job.sides -eq 'duplex-short') {{ 'duplex-short' }} elseif ($job.sides -eq 'duplex-long' -or $job.sides -eq 'duplex') {{ 'duplex-long' }} else {{ 'single' }}
+        $paperMode = if ($job.paper_size) {{ [string]$job.paper_size }} else {{ 'A4' }}
+        $pargs = @('--file', $tmpPdf, '--copies', "$copies", '--color', $colorMode, '--sides', $sidesMode, '--paper', $paperMode, '--stamp', "$tok")
+        if ($DefaultPrinter) {{ $pargs = @('--printer', $DefaultPrinter) + $pargs }}
+        $p = Start-Process -FilePath $pfe -ArgumentList $pargs -Wait -PassThru -WindowStyle Hidden
+        if ($p.ExitCode -ne 0) {{ throw "PrintFlowPrint returned exit code $($p.ExitCode)" }}
+        $method = 'PrintFlowPrint (Native Engine)'
+      }} elseif ($sumatra) {{
+        $copies = if ($job.copies) {{ [Math]::Max(1, [int]$job.copies) }} else {{ 1 }}
+        $mode = if ($job.color_mode -eq 'bw') {{ 'monochrome' }} else {{ 'color' }}
+        $sargs = @('-silent', '-exit-when-done', '-print-to-default', '-print-settings', "${{copies}}x,$mode", $tmpPdf)
+        $p = Start-Process -FilePath $sumatra -ArgumentList $sargs -Wait -PassThru -WindowStyle Hidden
+        if ($p.ExitCode -ne 0) {{ throw "SumatraPDF returned exit code $($p.ExitCode)" }}
+        $method = 'SumatraPDF (Zero-Python)'
+      }} else {{
+        Start-Process -FilePath $tmpPdf -Verb Print -WindowStyle Hidden
+        Start-Sleep -Seconds 4
+        $method = 'Windows Print Verb (Zero-Python)'
+      }}
+      $okMsg = "Printed $tok via $method on $(if($DefaultPrinter){{$DefaultPrinter}}else{{'Default Printer'}})"
+      $okBody = @{{ ok = $true; printer = $(if($DefaultPrinter){{$DefaultPrinter}}else{{'System Default'}}); method = $method; message = $okMsg }} | ConvertTo-Json -Compress
+      Invoke-RestMethod -Method Post -Uri "$Base/api/agent/jobs/$tok/complete" -Headers $Headers -ContentType 'application/json' -Body $okBody -TimeoutSec 20 | Out-Null
+      Write-Log "COMPLETED $tok ($method)"
+      Send-RemoteLog 'info' 'print_completed' $okMsg
+    }} catch {{
+      $errMsg = $_.Exception.Message
+      Write-Log "FAILED $tok : $errMsg" 'error'
+      Send-RemoteLog 'error' 'print_failed' "Job $tok failed: $errMsg"
+      $failBody = @{{ ok = $false; printer = $(if($DefaultPrinter){{$DefaultPrinter}}else{{'System Default'}}); error = $errMsg }} | ConvertTo-Json -Compress
+      try {{ Invoke-RestMethod -Method Post -Uri "$Base/api/agent/jobs/$tok/fail" -Headers $Headers -ContentType 'application/json' -Body $failBody -TimeoutSec 15 | Out-Null }} catch {{}}
+    }} finally {{
+      Remove-Item $tmpPdf -Force -ErrorAction SilentlyContinue
+    }}
+  }} catch {{
+    $nErr = $_.Exception.Message
+    Write-Log "Network/server error: $nErr" 'warn'
+    Send-RemoteLog 'warn' 'network_error' $nErr
+    Start-Sleep -Seconds ([Math]::Max(3, $Interval))
+  }}
+}}
+"""
+    ps_bytes = ps_agent_src.encode("utf-8")
+
+    bat_lines = [
+        "@echo off",
+        "setlocal",
+        f"title PrintFlow Express Agent Setup - {safe_user}",
+        'set "PF_SELF=%~f0"',
+        f'if defined LOCALAPPDATA (set "PF_WORK=%LOCALAPPDATA%\\PrintFlowAgent_{safe_user}") else (set "PF_WORK=%USERPROFILE%\\PrintFlowAgent_{safe_user}")',
+        'if not exist "%PF_WORK%" mkdir "%PF_WORK%" >nul 2>&1',
+        "",
+        "REM 1. Verify Admin ID is still active (TLS 1.2 enabled for Windows 7/8/10/11)",
+        f'powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; try {{ $r = Invoke-RestMethod -Uri \'{server_url}/api/agent/admin-status?username={username}\' -TimeoutSec 10; if ($r.should_uninstall -eq $true) {{ exit 99 }} }} catch {{ }}"',
+        "if errorlevel 99 (",
+        '  rmdir /s /q "%PF_WORK%" >nul 2>&1',
+        '  del /f /q "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\PrintFlowAgent_' + safe_user + '.lnk" >nul 2>&1',
+        '  start "" /b cmd /c "timeout /t 2 /nobreak >nul & del /f /q ""%~f0"" >nul 2>&1"',
+        "  exit /b 1",
+        ")",
+        "",
+        "REM 2. Copy self to persistent local folder & register Windows Startup auto-boot",
+        'copy /y "%PF_SELF%" "%PF_WORK%\\PrintFlow_Agent_Run.bat" >nul 2>&1',
+        'powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut(\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\PrintFlowAgent_' + safe_user + '.lnk\"); $s.TargetPath = \"$env:PF_WORK\\PrintFlow_Agent_Run.bat\"; $s.WorkingDirectory = \"$env:PF_WORK\"; $s.WindowStyle = 7; $s.Save()" >nul 2>&1',
+        "",
+        "REM 3. Extract embedded config & agent files safely (no cmd.exe line-length limit!)",
+        'powershell -NoProfile -ExecutionPolicy Bypass -Command "$lines = Get-Content -LiteralPath $env:PF_SELF; function Save-B64($pfx, $out) { $b = ($lines | Where-Object { $_ -like (\'::\' + $pfx + \':*\') } | ForEach-Object { $_.Substring($pfx.Length + 3) }) -join \'\'; if ($b) { [IO.File]::WriteAllBytes($out, [Convert]::FromBase64String($b)) } }; Save-B64 \'CFG\' \"$env:PF_WORK\\agent_config.json\"; Save-B64 \'PA\' \"$env:PF_WORK\\print_agent.py\"; Save-B64 \'QT\' \"$env:PF_WORK\\qt_print.py\"; Save-B64 \'PS\' \"$env:PF_WORK\\print_agent.ps1\"; Save-B64 \'PFE\' \"$env:PF_WORK\\PrintFlowPrint.exe\""',
+        "",
+        "REM 4. Send immediate online heartbeat (TLS 1.2 enabled for all Windows versions)",
+        f'powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; try {{ Invoke-RestMethod -Method Post -Uri \'{server_url}/api/agent/next\' -ContentType \'application/json\' -Body \'{{\\\"agent_name\\\":\\\"' + safe_user + '-pc\\\"}}\' -TimeoutSec 10 | Out-Null }} catch {{ }}" >nul 2>&1',
+        "",
+        "REM 5. Run PURE ZERO-PYTHON PowerShell Print Agent (works on any brand-new Windows PC!)",
+        "echo.",
+        "echo ========================================================",
+        f"echo   PrintFlow Express - ZERO-PYTHON Print Agent ({safe_user})",
+        f"echo   Server: {server_url}",
+        "echo   [OK] Installed to Windows Startup (auto-runs on boot).",
+        "echo   [OK] All diagnostics & errors are sent to your Admin panel.",
+        "echo   Keep this window open or minimize it to the taskbar.",
+        "echo ========================================================",
+        "echo.",
+        'if exist "%~dp0PrintFlowAgent.exe" (',
+        '  copy /y "%PF_WORK%\\agent_config.json" "%~dp0agent_config.json" >nul 2>&1',
+        '  "%~dp0PrintFlowAgent.exe"',
+        "  echo.",
+        "  echo [STOPPED] PrintFlowAgent.exe exited.",
+        "  pause",
+        "  exit /b 0",
+        ")",
+        "",
+        "where powershell >nul 2>nul",
+        "if errorlevel 1 (",
+        "  echo [ERROR] PowerShell is not available on this Windows version.",
+        "  echo         Windows 7 SP1 / 10 / 11 with PowerShell is required.",
+        "  pause",
+        "  exit /b 1",
+        ")",
+        "",
+        'powershell -NoProfile -ExecutionPolicy Bypass -File "%PF_WORK%\\print_agent.ps1"',
+        "echo.",
+        "echo [STOPPED] Print Agent stopped. Check log: %PF_WORK%\\agent.log",
+        "pause",
+        "exit /b 0",
+        "",
+        "REM === Embedded Payload (auto-extracted by step 3) ===",
+    ]
+    bat_lines.extend(_b64_lines("CFG", cfg_bytes))
+    bat_lines.extend(_b64_lines("PA", pa_bytes))
+    bat_lines.extend(_b64_lines("QT", qt_bytes))
+    bat_lines.extend(_b64_lines("PS", ps_bytes))
+    bat_lines.extend(_b64_lines("PFE", pfe_bytes))
+    bat_lines.append("")
+
+    content = "\r\n".join(bat_lines).encode("utf-8")
+    buf = io.BytesIO(content)
+    buf.seek(0)
+    return send_file(
+        buf,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=f"PrintFlow_Agent_{safe_user}.bat",
+    )
 
 
 @saas_bp.route("/api/agent/download/config")
@@ -754,6 +1266,91 @@ def api_agent_admin_status():
     })
 
 
+@saas_bp.route("/api/saas/admins/<username>/update", methods=["POST"])
+def api_saas_admin_update(username: str):
+    """Super Admin edits an admin's profile, branding, schedule, or status."""
+    err = _require_super_admin()
+    if err:
+        return err
+    pf = _pf()
+    db = pf.get_db()
+    clean = _clean_username(username)
+    row = db.execute("SELECT * FROM saas_users WHERE lower(username) = lower(?) AND role = 'admin'", (clean,)).fetchone()
+    if row is None:
+        return jsonify({"error": "Admin not found."}), 404
+    payload = request.get_json(silent=True) or {}
+
+    display_name = str(payload.get("display_name", row["display_name"]) or "").strip()[:80]
+    email = str(payload.get("email", row["email"]) or "").strip()[:120]
+    phone = str(payload.get("phone", row["phone"]) or "").strip()[:24]
+    address = str(payload.get("address", row["address"] if "address" in row.keys() else "") or "").strip()[:240]
+    brand_color = str(payload.get("brand_color", row["brand_color"] or "#4f46e5")).strip()
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", brand_color):
+        brand_color = row["brand_color"] or "#4f46e5"
+    qr_pattern = str(payload.get("qr_pattern", row["qr_pattern"] or "rounded")).strip().lower()
+    if qr_pattern not in VALID_PATTERNS:
+        qr_pattern = row["qr_pattern"] or "rounded"
+    sched_enabled = 1 if payload.get("schedule_enabled", bool(row["schedule_enabled"])) else 0
+    online_time = _valid_hhmm(str(payload.get("online_time", row["online_time"] or "09:00")), "09:00")
+    offline_time = _valid_hhmm(str(payload.get("offline_time", row["offline_time"] or "21:00")), "21:00")
+    offline_msg = str(payload.get("offline_message", row["offline_message"] or "") or "").strip()[:200]
+
+    db.execute(
+        """
+        UPDATE saas_users
+        SET display_name = ?, email = ?, phone = ?, address = ?,
+            brand_color = ?, qr_pattern = ?,
+            schedule_enabled = ?, online_time = ?, offline_time = ?, offline_message = ?
+        WHERE id = ?
+        """,
+        (display_name, email, phone, address, brand_color, qr_pattern, sched_enabled, online_time, offline_time, offline_msg, row["id"]),
+    )
+    pf.log_print_event(db, "SYSTEM", "admin_updated", f"Super Admin updated profile/settings for '{row['username']}'")
+    db.commit()
+    return jsonify({"ok": True, "username": row["username"]})
+
+
+@saas_bp.route("/api/saas/admins/<username>/reset-password", methods=["POST"])
+def api_saas_admin_reset_password(username: str):
+    """Super Admin sets or generates a new login password for an admin account.
+
+    Existing passwords are stored as one-way hashes (never plaintext), so resetting
+    and displaying the new password once is the secure way to recover access.
+    """
+    err = _require_super_admin()
+    if err:
+        return err
+    pf = _pf()
+    db = pf.get_db()
+    clean = _clean_username(username)
+    row = db.execute("SELECT * FROM saas_users WHERE lower(username) = lower(?) AND role = 'admin'", (clean,)).fetchone()
+    if row is None:
+        return jsonify({"error": "Admin not found."}), 404
+    payload = request.get_json(silent=True) or {}
+    new_password = str(payload.get("password") or "").strip()
+    if not new_password:
+        new_password = secrets.token_urlsafe(8)
+    if len(new_password) < 4:
+        return jsonify({"error": "Password must be at least 4 characters."}), 400
+    db.execute("UPDATE saas_users SET password_hash = ? WHERE id = ?", (generate_password_hash(new_password), row["id"]))
+    pf.log_print_event(db, "SYSTEM", "admin_password_reset", f"Super Admin reset password for '{row['username']}'")
+    db.commit()
+    return jsonify({"ok": True, "username": row["username"], "new_password": new_password})
+
+
+@saas_bp.route("/api/saas/admins/<username>/impersonate", methods=["POST"])
+def api_saas_admin_impersonate(username: str):
+    """Disabled for strict session isolation — sign out and sign in as the admin explicitly."""
+    return jsonify({
+        "error": "Session switching is disabled. Please sign out and sign in with that admin's credentials (or use another browser)."
+    }), 403
+
+
+@saas_bp.route("/api/saas/exit-impersonate", methods=["POST"])
+def api_saas_exit_impersonate():
+    return redirect(url_for("admin_login"))
+
+
 @saas_bp.route("/api/saas/admins/<username>", methods=["DELETE"])
 def api_saas_admin_delete(username: str):
     """Permanently delete an onboarded admin account and deactivate its sub-users/stations."""
@@ -779,6 +1376,33 @@ def api_saas_admin_delete(username: str):
     pf.log_print_event(db, "SYSTEM", "admin_deleted", f"Super Admin archived & deleted admin '{exact_user}'")
     db.commit()
     return jsonify({"ok": True, "deleted": exact_user, "recoverable": True})
+
+
+@saas_bp.route("/api/saas/admins/archived")
+def api_saas_admins_archived():
+    """List deleted/archived admins kept permanently in the background."""
+    err = _require_super_admin()
+    if err:
+        return err
+    pf = _pf()
+    db = pf.get_db()
+    rows = db.execute("SELECT * FROM deleted_admins_archive ORDER BY id DESC LIMIT 100").fetchall()
+    out = []
+    for r in rows:
+        try:
+            snap = json.loads(r["snapshot_json"] or "{}")
+        except Exception:
+            snap = {}
+        out.append({
+            "archive_id": r["id"],
+            "username": r["username"],
+            "display_name": snap.get("display_name") or r["username"],
+            "account_uid": snap.get("account_uid") or f"ARCH-{r['id']}",
+            "recreated_gen": int(snap.get("recreated_gen") or 1),
+            "deleted_by": r["deleted_by"],
+            "deleted_at": r["deleted_at"],
+        })
+    return jsonify({"archived": out})
 
 
 @saas_bp.route("/api/saas/admins/<username>/restore", methods=["POST"])
@@ -944,6 +1568,9 @@ def api_saas_branding():
     pattern = str(data.get("qr_pattern") or "rounded").strip().lower()
     if pattern not in VALID_PATTERNS:
         pattern = "rounded"
+    template = str(data.get("brand_template") or "classic").strip().lower()
+    if template not in ("classic", "gradient", "minimal", "bold"):
+        template = "classic"
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         color = "#4f46e5"
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
@@ -990,10 +1617,10 @@ def api_saas_branding():
             """
             UPDATE saas_users
             SET brand_shop_name = ?, brand_tagline = ?, brand_color = ?,
-                brand_accent = ?, qr_pattern = ?, brand_logo = ?
+                brand_accent = ?, qr_pattern = ?, brand_logo = ?, brand_template = ?
             WHERE lower(username) = lower(?)
             """,
-            (shop_name, tagline, color, accent, pattern, logo_filename, target_user),
+            (shop_name, tagline, color, accent, pattern, logo_filename, template, target_user),
         )
     pf.log_print_event(db, "SYSTEM", "branding_updated", f"Updated branding for '{target_user}' (pattern={pattern}, color={color})")
     db.commit()
@@ -1166,7 +1793,7 @@ def api_saas_stations():
     pf = _pf()
     db = pf.get_db()
     settings = pf.get_settings()
-    base_url = str(settings.get("qr_base_url") or f"{request.scheme}://{pf.get_lan_ip()}:5000").rstrip("/")
+    base_url = str(settings.get("qr_base_url") or pf.get_public_base_url()).rstrip("/")
 
     if request.method == "GET":
         role = session.get("admin_role", "super_admin")
@@ -1244,7 +1871,7 @@ def api_saas_station_update(slug: str):
         db.execute("UPDATE saas_users SET assigned_station = ? WHERE username = ?", (clean_slug, assigned_sub_user))
     db.commit()
     updated = db.execute("SELECT * FROM stations WHERE slug = ?", (clean_slug,)).fetchone()
-    base_url = str(pf.get_settings().get("qr_base_url") or f"{request.scheme}://{pf.get_lan_ip()}:5000").rstrip("/")
+    base_url = str(pf.get_settings().get("qr_base_url") or pf.get_public_base_url()).rstrip("/")
     return jsonify({"station": _serialize_station(updated, base_url)})
 
 

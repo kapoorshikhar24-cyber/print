@@ -32,8 +32,9 @@ def test_role_login_and_razorpay_webhook(tmp_path):
         assert r_setup.status_code == 302 and "/superadmin" in r_setup.headers["Location"]
         super_c.post("/api/queue/pause", json={"paused": True})
 
-        # Admin UI must NOT contain any link to /superadmin
-        assert b"/superadmin" not in super_c.get("/admin").data
+        # Strict session isolation: Super Admin visiting /admin is redirected to /superadmin
+        r_admin_redir = super_c.get("/admin", follow_redirects=False)
+        assert r_admin_redir.status_code == 302 and "/superadmin" in r_admin_redir.headers["Location"]
 
         # Onboard Admin & Sub-User
         assert super_c.post("/api/saas/admins", json={"username": "branch-a", "password": "secret1"}).status_code == 201
@@ -94,8 +95,12 @@ def test_role_login_and_razorpay_webhook(tmp_path):
         job_after = super_c.get(f"/api/jobs/{tok}").get_json()["job"]
         assert job_after["payment_status"] == "paid"
 
-        # UI markers: Dark mode toggle + Analytics tab
+        # UI markers: Dark mode toggle + Analytics tab (checked as a regular shop admin, no /superadmin link!)
         assert b"userThemeBtn" in super_c.get("/print").data
-        adm = super_c.get("/admin").data
+        super_c.post("/api/saas/admins/branch-a/toggle", json={"is_active": True})
+        adm_ui_c = printflow.app.test_client()
+        adm_ui_c.post("/admin/login", data={"username": "branch-a", "pin": "secret1"})
+        adm = adm_ui_c.get("/admin").data
+        assert b"/superadmin" not in adm
         for m in (b"adminThemeBtn", b"panel-analytics", b"anColorChart", b"anStatusChart", b"anPaperChart"):
             assert m in adm, m

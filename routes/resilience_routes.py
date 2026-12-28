@@ -41,7 +41,11 @@ DEFAULT_RESILIENCE_SETTINGS: tuple[tuple[str, str], ...] = (
     ("geofence_enabled", "0"),
     ("geofence_lat", ""),
     ("geofence_lng", ""),
+    ("geofence_address", ""),
     ("geofence_radius_m", "50"),
+    ("nightly_cleanup_enabled", "1"),
+    ("last_nightly_cleanup_at", ""),
+    ("last_cleanup_summary", ""),
 )
 
 
@@ -58,7 +62,8 @@ def haversine_distance_m(lat1: float, lng1: float, lat2: float, lng2: float) -> 
 
 def init_resilience_tables(db_path: Path) -> None:
     """Create job_adjustments table and seed default resilience settings (idempotent)."""
-    conn = sqlite3.connect(db_path)
+    from services.db_adapter import connect_db
+    conn = connect_db(db_path)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS job_adjustments (
@@ -182,9 +187,11 @@ def api_health():
         queued, printing, db_ok = 0, 0, False
     disk = disk_free_info(config.DATA_DIR)
     tz = str(config.SHOP_TIMEZONE)
+    from services.db_adapter import is_postgres
     return jsonify({
         "ok": db_ok,
         "db_ok": db_ok,
+        "db_backend": "neon_postgres" if is_postgres() else "sqlite",
         "queued": queued,
         "printing": printing,
         "timezone": tz,
@@ -240,6 +247,122 @@ def refund_policy_page():
     )
 
 
+@resilience_bp.route("/api/saas/cleanup/status")
+def api_cleanup_status():
+    """Show current Neon job_files storage usage and nightly 11 PM IST cleanup status."""
+    err = _require_admin()
+    if err:
+        return err
+    if session.get("admin_role") != "super_admin":
+        return jsonify({"error": "Super Admin access required."}), 403
+    pf = _pf()
+    db = pf.get_db()
+    s = pf.get_settings()
+    try:
+        row = db.execute("SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM job_files").fetchone()
+        count = int(row[0] or 0)
+        total_bytes = int(row[1] or 0)
+    except Exception:
+        count, total_bytes = 0, 0
+    return jsonify({
+        "enabled": str(s.get("nightly_cleanup_enabled", "1")) == "1",
+        "schedule_ist": "Daily at 11:00 PM IST (17:30 UTC)",
+        "stored_files_count": count,
+        "stored_mb": round(total_bytes / (1024 * 1024), 2),
+        "limit_mb": 500,
+        "last_cleanup_at": str(s.get("last_nightly_cleanup_at") or ""),
+        "last_cleanup_summary": str(s.get("last_cleanup_summary") or ""),
+    })
+
+
+@resilience_bp.route("/api/cron/nightly-cleanup", methods=["GET", "POST"])
+def api_cron_nightly_cleanup():
+    """Delete uploaded PDFs from Neon `job_files` (daily at 11:00 PM IST or manual Super Admin trigger).
+
+    Keeps order history, revenue, and admin accounts untouched — only frees uploaded file bytes.
+    """
+    import hmac, os
+    pf = _pf()
+    cron_secret = (os.environ.get("CRON_SECRET") or "").strip()
+    auth_hdr = (request.headers.get("Authorization") or "").strip()
+    if cron_secret:
+        is_vercel_cron = hmac.compare_digest(auth_hdr, f"Bearer {cron_secret}")
+    else:
+        is_vercel_cron = bool(request.headers.get("X-Vercel-Cron"))
+    is_super = pf.is_admin_authed() and session.get("admin_role") == "super_admin"
+    is_manual = request.method == "POST"
+
+    if not is_super and not is_vercel_cron:
+        return jsonify({"error": "Super Admin login or valid Vercel Cron authorization required."}), 401
+
+    db = pf.get_db()
+    s = pf.get_settings()
+    if not is_manual and str(s.get("nightly_cleanup_enabled", "1")) != "1":
+        return jsonify({"ok": True, "skipped": True, "reason": "Nightly cleanup is disabled by Super Admin."})
+
+    try:
+        stats = db.execute("SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM job_files").fetchone()
+        deleted_count = int(stats[0] or 0)
+        freed_bytes = int(stats[1] or 0)
+        db.execute("DELETE FROM job_files")
+    except Exception:
+        deleted_count, freed_bytes = 0, 0
+
+    # Also clean any local disk PDFs inside UPLOAD_DIR (skip branding logos folder)
+    disk_deleted = 0
+    try:
+        if pf.UPLOAD_DIR.exists():
+            for p in pf.UPLOAD_DIR.glob("*.pdf"):
+                try:
+                    p.unlink(missing_ok=True)
+                    disk_deleted += 1
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+    freed_mb = round(freed_bytes / (1024 * 1024), 2)
+    now = datetime.now(timezone.utc).isoformat()
+    summary = f"Deleted {deleted_count} DB file(s) ({freed_mb} MB freed) + {disk_deleted} temp PDF(s)"
+    for k, v in (
+        ("last_nightly_cleanup_at", now),
+        ("last_cleanup_summary", summary),
+    ):
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (k, v),
+        )
+    pf.log_print_event(db, "SYSTEM", "nightly_cleanup", summary)
+    db.commit()
+    return jsonify({
+        "ok": True,
+        "deleted_db_files": deleted_count,
+        "freed_mb": freed_mb,
+        "deleted_disk_pdfs": disk_deleted,
+        "summary": summary,
+        "ran_at": now,
+    })
+
+
+@resilience_bp.route("/api/saas/cleanup/toggle", methods=["POST"])
+def api_cleanup_toggle():
+    pf = _pf()
+    if not pf.is_admin_authed() or session.get("admin_role") != "super_admin":
+        return jsonify({"error": "Super Admin access required."}), 403
+    payload = request.get_json(silent=True) or {}
+    enabled = "1" if payload.get("enabled", True) else "0"
+    db = pf.get_db()
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES ('nightly_cleanup_enabled', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (enabled,),
+    )
+    pf.log_print_event(db, "SYSTEM", "cleanup_schedule", f"Nightly 11 PM IST cleanup {'ENABLED' if enabled == '1' else 'DISABLED'}")
+    db.commit()
+    return jsonify({"ok": True, "enabled": enabled == "1"})
+
+
 @resilience_bp.route("/api/geofence/status")
 def api_geofence_status():
     """Public check so the customer portal knows whether GPS distance lock is enabled."""
@@ -265,6 +388,7 @@ def api_geofence_settings():
             "geofence_enabled": str(s.get("geofence_enabled", "0")) == "1",
             "geofence_lat": str(s.get("geofence_lat", "")),
             "geofence_lng": str(s.get("geofence_lng", "")),
+            "geofence_address": str(s.get("geofence_address", "")),
             "geofence_radius_m": int(float(s.get("geofence_radius_m", 50) or 50)),
         })
 
@@ -272,6 +396,7 @@ def api_geofence_settings():
     enabled = bool(payload.get("geofence_enabled", False))
     lat_s = str(payload.get("geofence_lat") or "").strip()
     lng_s = str(payload.get("geofence_lng") or "").strip()
+    addr_s = str(payload.get("geofence_address") or "").strip()[:300]
     try:
         radius = max(5, min(50000, int(float(payload.get("geofence_radius_m", 50) or 50))))
     except (TypeError, ValueError):
@@ -283,12 +408,13 @@ def api_geofence_settings():
             if not (-90 <= lat_f <= 90 and -180 <= lng_f <= 180):
                 return jsonify({"error": "Latitude must be -90..90 and longitude -180..180."}), 400
         except ValueError:
-            return jsonify({"error": "Valid shop latitude and longitude are required when geofencing is ON."}), 400
+            return jsonify({"error": "Click 'Detect My Location' or pick a location before enabling geofencing."}), 400
 
     for k, v in (
         ("geofence_enabled", "1" if enabled else "0"),
         ("geofence_lat", lat_s),
         ("geofence_lng", lng_s),
+        ("geofence_address", addr_s),
         ("geofence_radius_m", str(radius)),
     ):
         db.execute(
@@ -296,13 +422,14 @@ def api_geofence_settings():
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (k, v),
         )
-    pf.log_print_event(db, "SYSTEM", "geofence_updated", f"Geofence {'ON' if enabled else 'OFF'} (radius={radius}m)")
+    pf.log_print_event(db, "SYSTEM", "geofence_updated", f"Geofence {'ON' if enabled else 'OFF'} (radius={radius}m, {addr_s[:60]})")
     db.commit()
     return jsonify({
         "ok": True,
         "geofence_enabled": enabled,
         "geofence_lat": lat_s,
         "geofence_lng": lng_s,
+        "geofence_address": addr_s,
         "geofence_radius_m": radius,
     })
 
@@ -444,7 +571,12 @@ def api_job_partial_reprint(token: str):
     pf = _pf()
     db = pf.get_db()
     clean_tok = token.upper()
-    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (clean_tok,)).fetchone()
+    t_clauses, t_params = pf.tenant_sql_clause()
+    where_parts = ["token = ?", *t_clauses]
+    row = db.execute(
+        f"SELECT * FROM print_jobs WHERE {' AND '.join(where_parts)}",
+        [clean_tok, *t_params],
+    ).fetchone()
     if row is None:
         return jsonify({"error": "Job not found."}), 404
     payload = request.get_json(silent=True) or {}
@@ -473,7 +605,12 @@ def api_job_refund(token: str):
     pf = _pf()
     db = pf.get_db()
     clean_tok = token.upper()
-    row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (clean_tok,)).fetchone()
+    t_clauses, t_params = pf.tenant_sql_clause()
+    where_parts = ["token = ?", *t_clauses]
+    row = db.execute(
+        f"SELECT * FROM print_jobs WHERE {' AND '.join(where_parts)}",
+        [clean_tok, *t_params],
+    ).fetchone()
     if row is None:
         return jsonify({"error": "Job not found."}), 404
     payload = request.get_json(silent=True) or {}
@@ -532,9 +669,22 @@ def api_admin_reconciliation():
             except Exception:
                 pass
 
-    refund_total = float(
-        db.execute("SELECT COALESCE(SUM(amount), 0) FROM job_adjustments WHERE kind = 'refund'").fetchone()[0] or 0.0
-    )
+    if t_clauses:
+        t_tokens = [r["token"] for r in rows]
+        if t_tokens:
+            ph = ",".join("?" for _ in t_tokens)
+            refund_total = float(
+                db.execute(
+                    f"SELECT COALESCE(SUM(amount), 0) FROM job_adjustments WHERE kind = 'refund' AND token IN ({ph})",
+                    t_tokens,
+                ).fetchone()[0] or 0.0
+            )
+        else:
+            refund_total = 0.0
+    else:
+        refund_total = float(
+            db.execute("SELECT COALESCE(SUM(amount), 0) FROM job_adjustments WHERE kind = 'refund'").fetchone()[0] or 0.0
+        )
     return jsonify({
         "paid_total": round(paid_total, 2),
         "pending_total": round(pending_total, 2),

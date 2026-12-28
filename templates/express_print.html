@@ -1,0 +1,409 @@
+{% extends "user_base.html" %}
+{% set step = 0 %}
+{% block title %}Express Print — {{ settings.shop_name }}{% endblock %}
+
+{% block content %}
+<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.25rem;">
+  <div class="step-kicker" style="margin:0;">⚡ Express Print</div>
+  <a href="{{ url_for('print_portal', station=station) }}" style="font-size:0.78rem;font-weight:600;color:var(--primary);text-decoration:none;">Full Wizard →</a>
+</div>
+<h1 class="step-title">Upload &amp; Print in One Screen</h1>
+<p class="step-sub">Drop your file first, pick a preset, and print — repeat customers skip straight to confirm.</p>
+
+<div class="alert-box" id="expAlert" role="alert"></div>
+
+<div style="margin-bottom:0.8rem;padding:0.6rem 0.85rem;border-radius:10px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:0.82rem;font-weight:600;">
+  ℹ Max <strong>4 MB</strong> per file in online mode. Supports PDF, JPG, PNG, WEBP.
+</div>
+
+<!-- 1. UPLOAD FIRST -->
+<input type="file" id="expFile" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden>
+<div class="upload-tap" id="expUploadZone" role="button" tabindex="0">
+  <div class="upload-circle">
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+      <polyline points="17 8 12 3 7 8"></polyline>
+      <line x1="12" y1="3" x2="12" y2="15"></line>
+    </svg>
+  </div>
+  <strong>Tap to upload PDF or photo</strong>
+  <span>Instant page count &amp; price calculation</span>
+</div>
+
+<div class="file-card" id="expFileCard" hidden style="margin-bottom:0.85rem;">
+  <div class="file-icon">PDF</div>
+  <div class="file-info">
+    <div class="file-info-name" id="expFileName" style="overflow-wrap:anywhere;">document.pdf</div>
+    <div class="file-info-meta" id="expFileMeta">Ready</div>
+  </div>
+  <button type="button" class="file-change-btn" id="expChangeBtn">Change</button>
+</div>
+
+<!-- 2. QUICK PRESETS + INLINE OPTIONS -->
+<div style="margin-bottom:0.85rem;">
+  <div style="font-size:0.8rem;font-weight:700;color:var(--text-muted);margin-bottom:0.4rem;">Quick Presets</div>
+  <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+    <button type="button" class="file-change-btn exp-preset" data-color="bw" data-sides="single" data-copies="1" data-paper="A4">Resume · B&amp;W</button>
+    <button type="button" class="file-change-btn exp-preset" data-color="bw" data-sides="duplex-long" data-copies="1" data-paper="A4">Notes · Duplex</button>
+    <button type="button" class="file-change-btn exp-preset" data-color="color" data-sides="single" data-copies="1" data-paper="A4">Color · A4</button>
+  </div>
+</div>
+<div id="expRepeatOrdersBox" hidden style="margin-bottom:0.85rem;">
+  <div style="font-size:0.78rem;font-weight:700;color:var(--text-muted);margin-bottom:0.35rem;">↻ One-Tap Repeat Previous Order</div>
+  <div id="expRepeatOrdersList" style="display:flex;gap:0.4rem;flex-wrap:wrap;"></div>
+</div>
+
+<div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:0.5rem;margin-bottom:0.9rem;">
+  <div>
+    <label style="display:block;font-size:0.72rem;font-weight:700;color:var(--text-muted);margin-bottom:0.2rem;">Color</label>
+    <select id="expColor" style="width:100%;height:38px;border:1px solid var(--border);border-radius:9px;padding:0 0.4rem;background:var(--surface);color:var(--text);font-size:0.82rem;">
+      <option value="bw">B&amp;W</option>
+      <option value="color">Color</option>
+    </select>
+  </div>
+  <div>
+    <label style="display:block;font-size:0.72rem;font-weight:700;color:var(--text-muted);margin-bottom:0.2rem;">Sides</label>
+    <select id="expSides" style="width:100%;height:38px;border:1px solid var(--border);border-radius:9px;padding:0 0.4rem;background:var(--surface);color:var(--text);font-size:0.82rem;">
+      <option value="single">Single</option>
+      <option value="duplex-long">Double</option>
+    </select>
+  </div>
+  <div>
+    <label style="display:block;font-size:0.72rem;font-weight:700;color:var(--text-muted);margin-bottom:0.2rem;">Paper</label>
+    <select id="expPaper" style="width:100%;height:38px;border:1px solid var(--border);border-radius:9px;padding:0 0.4rem;background:var(--surface);color:var(--text);font-size:0.82rem;">
+      <option value="A4">A4</option>
+      <option value="A3">A3</option>
+      <option value="Letter">Letter</option>
+      <option value="Legal">Legal</option>
+    </select>
+  </div>
+  <div>
+    <label style="display:block;font-size:0.72rem;font-weight:700;color:var(--text-muted);margin-bottom:0.2rem;">Copies</label>
+    <input type="number" id="expCopies" min="1" max="50" value="1" style="width:100%;height:38px;border:1px solid var(--border);border-radius:9px;padding:0 0.45rem;background:var(--surface);color:var(--text);font-size:0.82rem;box-sizing:border-box;">
+  </div>
+</div>
+
+<!-- 3. DETAILS SECOND (AUTO-FILLED & COLLAPSED FOR REPEAT USERS) -->
+<div id="expRepeatChip" hidden style="margin-bottom:0.85rem;padding:0.65rem 0.85rem;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:0.84rem;display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">
+  <span>Printing as <strong id="expRepeatName">—</strong> (<span id="expRepeatPhone">—</span>)</span>
+  <button type="button" class="file-change-btn" id="expEditDetailsBtn" style="font-size:0.74rem;">Change</button>
+</div>
+
+<div id="expDetailsBox" style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;margin-bottom:0.85rem;">
+  <div>
+    <label for="expName" style="display:block;font-size:0.78rem;font-weight:700;color:var(--text-muted);margin-bottom:0.25rem;">Your Name *</label>
+    <input type="text" id="expName" placeholder="Full name" style="width:100%;height:42px;border:1.5px solid var(--border);border-radius:10px;padding:0 0.75rem;background:var(--surface);color:var(--text);box-sizing:border-box;">
+  </div>
+  <div>
+    <label for="expPhone" style="display:block;font-size:0.78rem;font-weight:700;color:var(--text-muted);margin-bottom:0.25rem;">Mobile Number *</label>
+    <input type="tel" id="expPhone" placeholder="10-digit mobile" style="width:100%;height:42px;border:1.5px solid var(--border);border-radius:10px;padding:0 0.75rem;background:var(--surface);color:var(--text);box-sizing:border-box;">
+  </div>
+</div>
+
+<!-- LIVE ESTIMATE -->
+<div id="expPriceBar" style="padding:0.75rem 0.9rem;border-radius:12px;background:var(--surface-soft);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;font-size:0.9rem;">
+  <span id="expPriceMeta" style="color:var(--text-muted);">Upload a file to see total</span>
+  <strong id="expPriceTotal" style="font-size:1.15rem;color:var(--primary);">{{ settings.currency }}0.00</strong>
+</div>
+<!-- LIVE STATUS & PROGRESS FEEDBACK -->
+<div id="expStatusStep" style="display:none;margin-top:0.65rem;padding:0.6rem 0.85rem;border-radius:10px;background:#eef2ff;border:1px solid #c7d2fe;color:#3730a3;font-size:0.84rem;font-weight:700;text-align:center;"></div>
+{% endblock %}
+
+{% block bottom_bar %}
+<div class="bottom-bar">
+  <button type="button" class="btn-u btn-u-primary" id="expSubmitBtn" style="width:100%;">Confirm &amp; Print →</button>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const station = {{ station | tojson }};
+  const currency = {{ settings.currency | tojson }};
+  const LS_KEY = 'printflow_express_customer';
+
+  const fileInput = document.getElementById('expFile');
+  const uploadZone = document.getElementById('expUploadZone');
+  const fileCard = document.getElementById('expFileCard');
+  const fileName = document.getElementById('expFileName');
+  const fileMeta = document.getElementById('expFileMeta');
+  const alertBox = document.getElementById('expAlert');
+  const submitBtn = document.getElementById('expSubmitBtn');
+  const colorEl = document.getElementById('expColor');
+  const sidesEl = document.getElementById('expSides');
+  const paperEl = document.getElementById('expPaper');
+  const copiesEl = document.getElementById('expCopies');
+  const nameEl = document.getElementById('expName');
+  const phoneEl = document.getElementById('expPhone');
+  const repeatChip = document.getElementById('expRepeatChip');
+  const detailsBox = document.getElementById('expDetailsBox');
+
+  let draft = null;
+
+  function showErr(msg) {
+    alertBox.textContent = msg;
+    alertBox.classList.add('show');
+  }
+  function clearErr() {
+    alertBox.classList.remove('show');
+  }
+
+  // Restore saved defaults & repeat customer info from localStorage
+  try {
+    const saved = JSON.parse(localStorage.getItem(LS_KEY) || '{}');
+    if (saved.color_mode) colorEl.value = saved.color_mode;
+    if (saved.sides) sidesEl.value = saved.sides;
+    if (saved.paper_size) paperEl.value = saved.paper_size;
+    if (saved.copies) copiesEl.value = saved.copies;
+    if (saved.customer_name && saved.customer_phone) {
+      nameEl.value = saved.customer_name;
+      phoneEl.value = saved.customer_phone;
+      document.getElementById('expRepeatName').textContent = saved.customer_name;
+      document.getElementById('expRepeatPhone').textContent = saved.customer_phone;
+      repeatChip.hidden = false;
+      detailsBox.style.display = 'none';
+    }
+  } catch (_e) {}
+
+  // Also check active 15-minute server session
+  fetch('/api/customer/session').then((r) => (r.ok ? r.json() : null)).then((sess) => {
+    if (sess && sess.active && sess.customer_name) {
+      nameEl.value = sess.customer_name;
+      phoneEl.value = sess.customer_phone || phoneEl.value;
+      document.getElementById('expRepeatName').textContent = sess.customer_name;
+      document.getElementById('expRepeatPhone').textContent = sess.customer_phone || '';
+      repeatChip.hidden = false;
+      detailsBox.style.display = 'none';
+    }
+  }).catch(() => {});
+
+  document.getElementById('expEditDetailsBtn').addEventListener('click', () => {
+    repeatChip.hidden = true;
+    detailsBox.style.display = 'grid';
+    nameEl.focus();
+  });
+
+  async function updateEstimate() {
+    if (!draft) return;
+    try {
+      const r = await fetch('/api/print/estimate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          total_pages: draft.total_pages,
+          page_range: 'all',
+          copies: Math.max(1, parseInt(copiesEl.value || '1', 10)),
+          color_mode: colorEl.value,
+          sides: sidesEl.value,
+          paper_size: paperEl.value,
+          finishing: 'none',
+        }),
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      document.getElementById('expPriceMeta').textContent = `${draft.total_pages} page(s) × ${copiesEl.value} · ${colorEl.value.toUpperCase()} · ${paperEl.value}`;
+      document.getElementById('expPriceTotal').textContent = `${currency}${Number(d.total ?? d.estimated_cost ?? 0).toFixed(2)}`;
+    } catch (_e) {}
+  }
+
+  // Render One-Tap Repeat Previous Orders from localStorage
+  try {
+    const rec = JSON.parse(localStorage.getItem('printflow_recent_orders') || '[]');
+    const box = document.getElementById('expRepeatOrdersBox');
+    const list = document.getElementById('expRepeatOrdersList');
+    if (Array.isArray(rec) && rec.length && box && list) {
+      box.hidden = false;
+      list.innerHTML = rec.slice(0, 3).map((o, i) =>
+        `<button type="button" class="file-change-btn" data-rep-idx="${i}" style="font-size:0.76rem;border-color:#c7d2fe;color:#3730a3;">↻ ${String(o.color_mode || 'bw').toUpperCase()} · ${o.paper_size || 'A4'} · ${o.copies || 1}x (${String(o.sides || 'single') === 'single' ? '1-side' : '2-side'})</button>`
+      ).join('');
+      list.querySelectorAll('[data-rep-idx]').forEach((btn) => btn.addEventListener('click', () => {
+        const o = rec[Number(btn.dataset.repIdx)];
+        if (!o) return;
+        colorEl.value = o.color_mode || 'bw';
+        sidesEl.value = o.sides || 'single';
+        paperEl.value = o.paper_size || 'A4';
+        copiesEl.value = o.copies || 1;
+        updateEstimate();
+      }));
+    }
+  } catch (_e) {}
+
+  document.querySelectorAll('.exp-preset').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      colorEl.value = btn.dataset.color;
+      sidesEl.value = btn.dataset.sides;
+      copiesEl.value = btn.dataset.copies;
+      paperEl.value = btn.dataset.paper;
+      updateEstimate();
+    });
+  });
+  [colorEl, sidesEl, paperEl, copiesEl].forEach((el) => el.addEventListener('change', updateEstimate));
+
+  uploadZone.addEventListener('click', () => fileInput.click());
+  document.getElementById('expChangeBtn').addEventListener('click', () => fileInput.click());
+
+  fileInput.addEventListener('change', async () => {
+    clearErr();
+    const f = fileInput.files[0];
+    if (!f) return;
+    if (f.size > 4 * 1024 * 1024) {
+      showErr('File is larger than 4 MB. Please compress it before uploading online.');
+      fileInput.value = '';
+      return;
+    }
+    uploadZone.hidden = true;
+    fileCard.hidden = false;
+    fileName.textContent = f.name;
+    fileMeta.textContent = 'Uploading…';
+    submitBtn.disabled = true;
+
+    const fd = new FormData();
+    fd.append('file', f);
+    try {
+      const r = await fetch('/api/draft/upload', { method: 'POST', body: fd });
+      const data = await r.json();
+      if (!r.ok) {
+        showErr(data.error || 'Upload failed.');
+        uploadZone.hidden = false;
+        fileCard.hidden = true;
+        return;
+      }
+      draft = data;
+      fileName.textContent = data.original_filename;
+      fileMeta.textContent = `${data.total_pages} page${data.total_pages === 1 ? '' : 's'} · Ready`;
+      submitBtn.disabled = false;
+      updateEstimate();
+    } catch (_e) {
+      showErr('Network error while uploading.');
+      uploadZone.hidden = false;
+      fileCard.hidden = true;
+    }
+  });
+
+  function setStatus(msg) {
+    const el = document.getElementById('expStatusStep');
+    if (!el) return;
+    if (!msg) { el.style.display = 'none'; return; }
+    el.textContent = msg;
+    el.style.display = 'block';
+  }
+  function clearHighlights() {
+    uploadZone.style.borderColor = '';
+    nameEl.style.borderColor = '';
+    phoneEl.style.borderColor = '';
+  }
+
+  submitBtn.addEventListener('click', async () => {
+    clearErr();
+    clearHighlights();
+    const missing = [];
+    if (!draft) {
+      uploadZone.style.borderColor = '#dc2626';
+      missing.push('a PDF or photo file');
+    }
+    const cname = nameEl.value.trim();
+    const cphone = phoneEl.value.trim();
+    if (!cname) {
+      nameEl.style.borderColor = '#dc2626';
+      missing.push('your name');
+    }
+    if (!cphone || cphone.replace(/\D/g, '').length < 6) {
+      phoneEl.style.borderColor = '#dc2626';
+      missing.push('a valid mobile number');
+    }
+    if (missing.length) {
+      if (!cname || cphone.replace(/\D/g, '').length < 6) {
+        repeatChip.hidden = true;
+        detailsBox.style.display = 'grid';
+      }
+      showErr(`Required before printing: please provide ${missing.join(', ')}.`);
+      setStatus('');
+      if (!draft) uploadZone.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      else if (!cname) nameEl.focus();
+      else phoneEl.focus();
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Checking…';
+
+    try {
+      // Save repeat defaults locally
+      try {
+        const entry = {
+          customer_name: cname,
+          customer_phone: cphone,
+          color_mode: colorEl.value,
+          sides: sidesEl.value,
+          paper_size: paperEl.value,
+          copies: Math.max(1, parseInt(copiesEl.value || '1', 10)),
+        };
+        localStorage.setItem(LS_KEY, JSON.stringify(entry));
+        const prev = JSON.parse(localStorage.getItem('printflow_recent_orders') || '[]');
+        localStorage.setItem('printflow_recent_orders', JSON.stringify([entry, ...prev].slice(0, 3)));
+      } catch (_e) {}
+
+      // Geofence gate (runs only if enabled by Admin)
+      setStatus('Checking your distance from the shop…');
+      const gf = await fetch('/api/geofence/status').then((r) => (r.ok ? r.json() : { enabled: false })).catch(() => ({ enabled: false }));
+      if (gf.enabled) {
+        const pos = await new Promise((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout: 10000 })).catch(() => null);
+        if (!pos) {
+          setStatus('');
+          showErr('Location permission is blocked. Please allow location access on your phone so we can confirm you are near the shop.');
+          submitBtn.disabled = false; submitBtn.textContent = 'Confirm & Print →'; return;
+        }
+        const chk = await fetch('/api/geofence/check', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+        });
+        const cd = await chk.json();
+        if (!chk.ok || !cd.allowed) {
+          const dist = encodeURIComponent(Math.round(cd.distance_m || 0));
+          const lim = encodeURIComponent(Math.round(cd.radius_m || 50));
+          window.location.href = `/out-of-range?dist=${dist}&limit=${lim}&station=${encodeURIComponent(station)}&from=express`;
+          return;
+        }
+        setStatus(`Location verified: ${Math.round(cd.distance_m || 0)} m from shop (within ${cd.radius_m} m limit)`);
+      }
+
+      // Ensure 15-min session exists
+      setStatus('Starting your 15-minute print session…');
+      await fetch('/api/customer/session', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customer_name: cname, customer_phone: cphone, station }),
+      });
+
+      setStatus('Sending print job to shop queue…');
+      const subRes = await fetch(`/api/draft/${encodeURIComponent(draft.draft_id)}/submit`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_name: cname,
+          customer_phone: cphone,
+          station,
+          page_range: 'all',
+          copies: Math.max(1, parseInt(copiesEl.value || '1', 10)),
+          color_mode: colorEl.value,
+          sides: sidesEl.value,
+          paper_size: paperEl.value,
+          orientation: 'portrait',
+          finishing: 'none',
+        }),
+      });
+      const sd = await subRes.json();
+      if (!subRes.ok) {
+        setStatus('');
+        showErr(sd.error || 'Could not submit print job.');
+        submitBtn.disabled = false; submitBtn.textContent = 'Confirm & Print →'; return;
+      }
+      setStatus('Order submitted! Opening live status…');
+      window.location.href = `/status/${encodeURIComponent(sd.job.token)}`;
+    } catch (_e) {
+      setStatus('');
+      showErr('Network error. Please check your internet connection and try again.');
+      submitBtn.disabled = false; submitBtn.textContent = 'Confirm & Print →';
+    }
+  });
+})();
+</script>
+{% endblock %}

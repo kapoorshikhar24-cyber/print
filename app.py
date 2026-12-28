@@ -129,21 +129,22 @@ if getattr(sys, "frozen", False):
 else:
     app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB max PDF
-app.config["SECRET_KEY"] = os.environ.get("PRINTFLOW_SECRET", secrets.token_hex(24))
+app.config["SECRET_KEY"] = config.SECRET_KEY
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=8)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+if config.IS_VERCEL:
+    app.config["SESSION_COOKIE_SECURE"] = True
 
 
 # ---------------------------------------------------------------------------
 # Database helpers
 # ---------------------------------------------------------------------------
 
-def get_db() -> sqlite3.Connection:
+def get_db():
     if "db" not in g:
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        g.db = conn
+        from services.db_adapter import connect_db
+        g.db = connect_db(DB_PATH)
     return g.db
 
 
@@ -155,7 +156,8 @@ def close_db(_exc: BaseException | None) -> None:
 
 
 def init_db() -> None:
-    conn = sqlite3.connect(DB_PATH)
+    from services.db_adapter import connect_db
+    conn = connect_db(DB_PATH)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS settings (
@@ -1440,13 +1442,21 @@ def ensure_queue_worker() -> None:
 # HTML Page Routes
 # ---------------------------------------------------------------------------
 
+def get_public_base_url() -> str:
+    """Return the reachable public base URL for QR codes (HTTPS Vercel domain in cloud, LAN IP locally)."""
+    if config.IS_VERCEL:
+        proto = request.headers.get("X-Forwarded-Proto") or request.scheme or "https"
+        host = request.headers.get("X-Forwarded-Host") or request.host
+        return f"{proto}://{host}".rstrip("/")
+    lan_ip = get_lan_ip()
+    port = request.host.split(":")[-1] if ":" in request.host else "5000"
+    return f"{request.scheme}://{lan_ip}:{port}".rstrip("/")
+
+
 @app.route("/")
 def index() -> str:
     settings = get_settings()
-    lan_ip = get_lan_ip()
-    port = request.host.split(":")[-1] if ":" in request.host else "5000"
-    scheme = request.scheme
-    default_qr_url = f"{scheme}://{lan_ip}:{port}/print?station={settings['default_station'].replace(' ', '%20')}"
+    default_qr_url = f"{get_public_base_url()}/print?station={settings['default_station'].replace(' ', '%20')}"
     return render_template(
         "index.html",
         settings=settings,
@@ -1497,6 +1507,44 @@ def _portal_context(settings: dict[str, Any], station: str) -> tuple[dict[str, A
         if str(settings.get("shop_open", "1")) != "1":
             return branding, False, str(settings.get("shop_closed_message") or "We are currently not accepting print orders.")
     return branding, True, ""
+
+
+@app.route("/out-of-range")
+def out_of_range_page() -> str:
+    """Dedicated page shown when a customer tries to print from outside the shop's geofence radius."""
+    settings = get_settings()
+    station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
+    from_mode = request.args.get("from", "print").strip().lower()
+    try:
+        dist_m = max(0.0, float(request.args.get("dist", 0) or 0))
+    except ValueError:
+        dist_m = 0.0
+    try:
+        limit_m = max(5, int(float(request.args.get("limit", settings.get("geofence_radius_m", 50)) or 50)))
+    except ValueError:
+        limit_m = 50
+    branding, _, _ = _portal_context(settings, station)
+    return_url = url_for("express_print_portal", station=station) if from_mode == "express" else url_for("print_portal", station=station)
+    return render_template(
+        "out_of_range.html",
+        settings=settings,
+        branding=branding,
+        station=station,
+        dist_m=dist_m,
+        limit_m=limit_m,
+        return_url=return_url,
+    ), 403
+
+
+@app.route("/express")
+def express_print_portal() -> str:
+    """Single-screen Upload-First Express Print portal for fast walk-ins & repeat customers."""
+    settings = get_settings()
+    station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
+    branding, is_open, closed_msg = _portal_context(settings, station)
+    if not is_open:
+        return render_template("shop_closed.html", settings=settings, branding=branding, station=station, closed_message=closed_msg)
+    return render_template("express_print.html", settings=settings, branding=branding, station=station)
 
 
 @app.route("/print")
@@ -1715,7 +1763,11 @@ def api_draft_merge():
 def admin_login():
     settings = get_settings()
     configured = is_admin_pin_enabled(settings)
+    # Strictly enforce role-based redirect when already logged in
     if configured and session.get("admin_authed") is True:
+        role = session.get("admin_role")
+        if role == "super_admin":
+            return redirect(url_for("saas.superadmin_dashboard"))
         return redirect(url_for("admin_dashboard"))
 
     error = ""
@@ -1735,7 +1787,7 @@ def admin_login():
             else:
                 db = get_db()
                 hashed = generate_password_hash(new_pin)
-                for k, v in (("admin_username", new_user), ("admin_pin_hash", hashed)):
+                for k, v in (("admin_username", new_user), ("admin_pin_hash", hashed), ("super_admin_locked", "1")):
                     db.execute(
                         "INSERT INTO settings (key, value) VALUES (?, ?) "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1762,6 +1814,7 @@ def admin_login():
                 user_ok = entered_user.lower() == admin_user.lower()
                 if user_ok and check_password_hash(str(settings["admin_pin_hash"]), pin):
                     _clear_login_failures(client_ip)
+                    session.clear()
                     session.permanent = True
                     session["admin_authed"] = True
                     session["admin_user"] = admin_user
@@ -1797,6 +1850,7 @@ def admin_login():
                             error = "Your shop admin account is deactivated."
                         else:
                             _clear_login_failures(client_ip)
+                            session.clear()
                             session.permanent = True
                             session["admin_authed"] = True
                             session["admin_user"] = saas_row["username"]
@@ -1840,11 +1894,13 @@ def admin_logout():
 @require_admin
 def admin_dashboard() -> str:
     from routes.saas_routes import get_shop_branding, get_user_allowed_panels
+    # Strict session separation: Super Admin must sign out and sign in as an Admin
+    # (or use another browser) to open a shop's /admin workspace.
+    if session.get("admin_role") == "super_admin":
+        return redirect(url_for("saas.superadmin_dashboard"))
     settings = get_settings()
     lan_ip = get_lan_ip()
-    port = request.host.split(":")[-1] if ":" in request.host else "5000"
-    scheme = request.scheme
-    default_base_url = f"{scheme}://{lan_ip}:{port}"
+    default_base_url = str(settings.get("qr_base_url") or get_public_base_url()).rstrip("/")
     db = get_db()
     admin_user = str(session.get("admin_user") or "admin")
     admin_role = str(session.get("admin_role") or "super_admin")
@@ -1907,6 +1963,71 @@ def api_printers():
     return jsonify(info)
 
 
+def _check_qr_download_auth(db, station: str, admin_param: str):
+    """Strict ownership check for QR downloads: admins can download ONLY their own QR; super_admin can download any."""
+    if not is_admin_authed():
+        return jsonify({"error": "Login required to download QR code."}), 401
+    role = str(session.get("admin_role") or "")
+    if role == "super_admin":
+        return None
+    cur_user = str(session.get("admin_user") or "").strip().lower()
+    parent_user = str(session.get("admin_parent") or "").strip().lower()
+    owner_self = parent_user if (role == "sub_user" and parent_user) else cur_user
+    if admin_param and admin_param.strip().lower() != owner_self:
+        return jsonify({"error": "Forbidden: You can only download your own shop's QR code."}), 403
+    if station:
+        st_row = db.execute("SELECT owner_admin FROM stations WHERE lower(slug) = lower(?)", (station.strip(),)).fetchone()
+        if st_row is not None and str(st_row["owner_admin"] or "").strip().lower() != owner_self:
+            return jsonify({"error": "Forbidden: This station belongs to another admin."}), 403
+    return None
+
+
+@app.route("/api/qr/svg")
+def api_qr_svg():
+    """Download print-quality infinite-resolution vector SVG QR (strictly owner/super_admin)."""
+    from routes.saas_routes import get_shop_branding
+    from services.qr_branding_service import generate_branded_qr_svg
+
+    settings = get_settings()
+    db = get_db()
+    station = request.args.get("station", "").strip()
+    admin_param = request.args.get("admin", "").strip()
+
+    auth_err = _check_qr_download_auth(db, station, admin_param)
+    if auth_err is not None:
+        return auth_err
+
+    role = str(session.get("admin_role") or "")
+    if role != "super_admin" and not admin_param:
+        admin_param = str(session.get("admin_parent") or session.get("admin_user") or "")
+
+    target_url = request.args.get("url", "").strip() or url_for("print_portal", _external=True)
+    branding = get_shop_branding(db, settings, station_slug=station, admin_username=admin_param)
+    shop_name = request.args.get("shop_name", "").strip() or branding.get("shop_name", "")
+    brand_color = request.args.get("color", "").strip() or branding.get("brand_color", "#4f46e5")
+    accent_color = request.args.get("accent", "").strip() or branding.get("brand_accent", "#0f172a")
+    pattern = request.args.get("pattern", "").strip().lower() or branding.get("qr_pattern", "rounded")
+
+    svg_bytes = generate_branded_qr_svg(
+        target_url,
+        shop_name=shop_name,
+        station_label=station,
+        brand_color=brand_color,
+        accent_color=accent_color,
+        pattern=pattern,
+    )
+    buf = io.BytesIO(svg_bytes)
+    buf.seek(0)
+    as_download = request.args.get("download", "1") == "1"
+    safe_label = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (station or admin_param or "printflow"))[:40]
+    return send_file(
+        buf,
+        mimetype="image/svg+xml",
+        as_attachment=as_download,
+        download_name=f"qr-{safe_label}.svg",
+    )
+
+
 @app.route("/api/qr")
 def api_qr():
     from routes.saas_routes import BRANDING_UPLOAD_DIR, get_shop_branding
@@ -1925,6 +2046,13 @@ def api_qr():
     db = get_db()
     station = request.args.get("station", "").strip()
     admin_param = request.args.get("admin", "").strip()
+    as_download = request.args.get("download") == "1"
+
+    if as_download:
+        auth_err = _check_qr_download_auth(db, station, admin_param)
+        if auth_err is not None:
+            return auth_err
+
     branding = get_shop_branding(db, settings, station_slug=station, admin_username=admin_param)
 
     shop_name = request.args.get("shop_name", "").strip() or branding.get("shop_name", "")
@@ -1946,7 +2074,6 @@ def api_qr():
     )
     buf = io.BytesIO(png_bytes)
     buf.seek(0)
-    as_download = request.args.get("download") == "1"
     return send_file(
         buf,
         mimetype="image/png",
@@ -2141,6 +2268,21 @@ def api_agent_next():
         return jsonify({"job": None, "reason": "queue_paused"})
 
     with _queue_lock:
+        # Auto-release any job stuck in 'printing' > 3 minutes (e.g. crashed agent / 404 / dropped Wi-Fi)
+        stale_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+        stale_rows = db.execute(
+            "SELECT token FROM print_jobs WHERE status = 'printing' AND updated_at < ?",
+            (stale_cutoff,),
+        ).fetchall()
+        for sr in stale_rows:
+            db.execute(
+                "UPDATE print_jobs SET status = 'queued', print_error = '', updated_at = ? WHERE token = ?",
+                (now, sr["token"]),
+            )
+            log_print_event(db, sr["token"], "requeued", "Auto-released stale printing job back to queue (>3m)")
+        if stale_rows:
+            db.commit()
+
         active = db.execute("SELECT token FROM print_jobs WHERE status = 'printing' LIMIT 1").fetchone()
         if active is not None:
             return jsonify({"job": None, "reason": "busy", "busy_with": active["token"]})
@@ -2178,15 +2320,21 @@ def api_agent_next():
 def api_agent_job_file(token: str):
     if not _verify_agent_key():
         return jsonify({"error": "Invalid agent key."}), 401
+    from services.db_adapter import load_file_from_db
     db = get_db()
     row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
     if row is None:
         abort(404)
+    pdf_bytes: bytes | None = None
     file_path = (UPLOAD_DIR / row["stored_filename"]).resolve()
-    if not file_path.exists() or file_path.parent != UPLOAD_DIR.resolve():
+    if file_path.exists() and file_path.parent == UPLOAD_DIR.resolve():
+        pdf_bytes = file_path.read_bytes()
+    else:
+        pdf_bytes = load_file_from_db(db, row["stored_filename"])
+    if not pdf_bytes:
         abort(404)
     return send_file(
-        io.BytesIO(file_path.read_bytes()),
+        io.BytesIO(pdf_bytes),
         mimetype="application/pdf",
         as_attachment=True,
         download_name=row["original_filename"],
@@ -2321,7 +2469,12 @@ def api_draft_upload():
 
     draft_id = uuid.uuid4().hex[:16]
     now = datetime.now(timezone.utc).isoformat()
+    from services.db_adapter import store_file_in_db
     db = get_db()
+    try:
+        store_file_in_db(db, stored_filename, save_path.read_bytes())
+    except Exception:
+        pass
     db.execute(
         """
         INSERT INTO drafts (id, station, original_filename, stored_filename, file_size, total_pages, created_at)
@@ -3210,16 +3363,22 @@ def api_job_detail(token: str):
 
 @app.route("/api/jobs/<token>/file")
 def serve_job_file(token: str):
+    from services.db_adapter import load_file_from_db
     db = get_db()
     row = db.execute("SELECT * FROM print_jobs WHERE token = ?", (token.upper(),)).fetchone()
     if row is None:
         abort(404)
+    pdf_bytes: bytes | None = None
     file_path = (UPLOAD_DIR / row["stored_filename"]).resolve()
-    if not file_path.exists() or file_path.parent != UPLOAD_DIR.resolve():
+    if file_path.exists() and file_path.parent == UPLOAD_DIR.resolve():
+        pdf_bytes = file_path.read_bytes()
+    else:
+        pdf_bytes = load_file_from_db(db, row["stored_filename"])
+    if not pdf_bytes:
         abort(404)
     as_attachment = request.args.get("download") == "1"
     return send_file(
-        io.BytesIO(file_path.read_bytes()),
+        io.BytesIO(pdf_bytes),
         mimetype="application/pdf",
         as_attachment=as_attachment,
         download_name=row["original_filename"],
@@ -3233,20 +3392,28 @@ def handle_file_too_large(_err):
 
 import config as _pf_config
 from routes.extended_routes import ext_bp, init_extended_tables
+from routes.ops_routes import init_ops_tables, ops_bp
 from routes.payment_routes import payment_bp
+from routes.reliability_routes import init_reliability_tables, reliability_bp
 from routes.resilience_routes import init_resilience_tables, resilience_bp
 from routes.saas_routes import saas_bp, init_saas_tables
+from services.db_adapter import init_job_files_table
 
 _pf_config.configure_logging()
 app.register_blueprint(ext_bp)
+app.register_blueprint(ops_bp)
 app.register_blueprint(payment_bp)
+app.register_blueprint(reliability_bp)
 app.register_blueprint(resilience_bp)
 app.register_blueprint(saas_bp)
 
 init_db()
+init_job_files_table(DB_PATH)
 init_extended_tables(DB_PATH)
 init_saas_tables(DB_PATH)
 init_resilience_tables(DB_PATH)
+init_reliability_tables(DB_PATH)
+init_ops_tables(DB_PATH)
 ensure_queue_worker()
 
 if __name__ == "__main__":

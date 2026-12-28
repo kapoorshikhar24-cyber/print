@@ -5,6 +5,10 @@
 <div class="step-kicker">Step 1 of 4</div>
 <h1 class="step-title">Who is printing?</h1>
 <p class="step-sub">Enter your name and mobile number so we can call you when your printout is ready.</p>
+<a href="{{ url_for('express_print_portal', station=station) }}" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.85rem;padding:0.7rem 0.9rem;border-radius:12px;background:#eef2ff;border:1px solid #c7d2fe;color:#3730a3;font-size:0.86rem;font-weight:700;text-decoration:none;">
+  <span>⚡ Upload first with Express Print (1 screen)</span>
+  <span>→</span>
+</a>
 
 <div class="alert-box" id="alertBox" role="alert"></div>
 
@@ -167,9 +171,9 @@
         });
         const chk = await chkRes.json();
         if (!chkRes.ok || !chk.allowed) {
-          showErr(chk.message || chk.error || 'You are outside the allowed distance for this shop.');
-          nextBtn.disabled = false;
-          nextBtn.textContent = 'Next →';
+          const dist = encodeURIComponent(Math.round(chk.distance_m || 0));
+          const lim = encodeURIComponent(Math.round(chk.radius_m || 50));
+          window.location.href = `/out-of-range?dist=${dist}&limit=${lim}&station=${encodeURIComponent(station)}&from=print`;
           return;
         }
       }

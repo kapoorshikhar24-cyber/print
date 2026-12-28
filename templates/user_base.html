@@ -3,16 +3,27 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>{% block title %}{{ settings.shop_name }}{% endblock %}</title>
+  {% set _brand_name = branding.shop_name if branding and branding.shop_name else settings.shop_name %}
+  {% set _brand_tpl = branding.brand_template if branding and branding.brand_template else 'classic' %}
+  <title>{% block title %}{{ _brand_name }}{% endblock %} — {{ _brand_name }}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/user.css') }}">
   {% if branding and branding.brand_color %}
-  <style>:root { --primary: {{ branding.brand_color }}; --primary-dark: {{ branding.brand_accent or branding.brand_color }}; }</style>
+  <style>
+    :root { --primary: {{ branding.brand_color }}; --primary-dark: {{ branding.brand_accent or branding.brand_color }}; }
+    body[data-brand-tpl="gradient"] .user-header { background: linear-gradient(135deg, {{ branding.brand_color }}, {{ branding.brand_accent or '#0f172a' }}); color: #fff; border-bottom: 0; }
+    body[data-brand-tpl="gradient"] .user-brand, body[data-brand-tpl="gradient"] .stepper-label { color: #fff !important; }
+    body[data-brand-tpl="gradient"] .user-station { background: rgba(255,255,255,0.2); color: #fff; border-color: rgba(255,255,255,0.3); }
+    body[data-brand-tpl="minimal"] .user-shell { border: 2px solid {{ branding.brand_accent or '#0f172a' }}; box-shadow: none; }
+    body[data-brand-tpl="minimal"] .btn-u-primary { border-radius: 6px; }
+    body[data-brand-tpl="bold"] .user-header { border-bottom: 3px solid {{ branding.brand_color }}; }
+    body[data-brand-tpl="bold"] .btn-u-primary { border-radius: 999px; box-shadow: 0 10px 22px -8px {{ branding.brand_color }}; }
+  </style>
   {% endif %}
 </head>
-<body>
+<body data-brand-tpl="{{ _brand_tpl }}">
   <div class="user-shell">
     <header class="user-header">
       <div class="user-header-top">
@@ -28,7 +39,12 @@
             </svg>
           </span>
           {% endif %}
-          <span>{{ branding.shop_name if branding and branding.shop_name else settings.shop_name }}</span>
+          <span>
+            <span style="display:block;line-height:1.15;">{{ _brand_name }}</span>
+            {% if branding and branding.tagline %}
+            <span style="display:block;font-size:0.68rem;font-weight:500;opacity:0.78;line-height:1.15;">{{ branding.tagline }}</span>
+            {% endif %}
+          </span>
         </a>
         <div style="display:flex;align-items:center;gap:0.45rem;">
           <button type="button" id="userLangBtn" aria-label="Toggle language" title="Switch English / Hindi" style="border:1px solid var(--border);background:var(--surface-soft);color:var(--text);border-radius:999px;padding:0.22rem 0.5rem;font-size:0.74rem;font-weight:700;cursor:pointer;">हि</button>
@@ -67,6 +83,7 @@
     {% block bottom_bar %}{% endblock %}
   </div>
 
+  <script src="{{ url_for('static', filename='js/loading_overlay.js') }}"></script>
   {% block scripts %}{% endblock %}
   <script src="{{ url_for('static', filename='js/i18n.js') }}"></script>
   <script>
