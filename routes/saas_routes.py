@@ -877,7 +877,7 @@ def api_agent_download_bundle():
         "printer": "",
         "name": f"{username}-pc",
         "key": agent_key,
-        "interval": 5.0,
+        "interval": 2.0,
         "check_interval": 60.0,
         "self_delete": True,
     }, indent=2).encode("utf-8")
@@ -940,18 +940,134 @@ $Interval = if ($cfg.interval) {{ [int]$cfg.interval }} else {{ 5 }}
 $Headers = @{{}}
 if ($Key) {{ $Headers['X-Agent-Key'] = $Key }}
 
-function Send-RemoteLog($lvl, $evt, $msg) {{
+# Single-instance mutex so Startup + double-click never run duplicate print loops
+$mutexName = "Global\\PrintFlowAgent_{safe_user}"
+$createdNew = $false
+try {{
+  $script:pfMutex = New-Object System.Threading.Mutex($true, $mutexName, [ref]$createdNew)
+  if (-not $createdNew) {{
+    exit 0
+  }}
+}} catch {{}}
+
+# Initialize native Windows System Tray icon (right-click -> Open Log / Open Admin / Exit)
+$script:exitRequested = $false
+$script:trayIcon = $null
+try {{
+  Add-Type -AssemblyName System.Windows.Forms | Out-Null
+  Add-Type -AssemblyName System.Drawing | Out-Null
+  $script:trayIcon = New-Object System.Windows.Forms.NotifyIcon
+  $script:trayIcon.Icon = [System.Drawing.SystemIcons]::Application
+  $script:trayIcon.Text = "PrintFlow Agent ($AdminId)"
+  $ctxMenu = New-Object System.Windows.Forms.ContextMenuStrip
+  $titleItem = $ctxMenu.Items.Add("PrintFlow Agent ($AdminId)")
+  $titleItem.Enabled = $false
+  $ctxMenu.Items.Add('-') | Out-Null
+  $logItem = $ctxMenu.Items.Add('Open Agent Log')
+  $logItem.Add_Click({{ try {{ if (Test-Path $LogPath) {{ Start-Process notepad.exe -ArgumentList $LogPath }} }} catch {{}} }})
+  $admItem = $ctxMenu.Items.Add('Open Admin Panel')
+  $admItem.Add_Click({{ try {{ Start-Process "$Base/admin" }} catch {{}} }})
+  $ctxMenu.Items.Add('-') | Out-Null
+  $exitItem = $ctxMenu.Items.Add('Exit PrintFlow Agent')
+  $exitItem.Add_Click({{
+    $script:exitRequested = $true
+    if ($script:trayIcon) {{
+      $script:trayIcon.Visible = $false
+      $script:trayIcon.Dispose()
+    }}
+  }})
+  $script:trayIcon.ContextMenuStrip = $ctxMenu
+  $script:trayIcon.Visible = $true
+}} catch {{}}
+
+function Wait-TrayAware([int]$Seconds) {{
+  $ticks = [Math]::Max(1, $Seconds * 10)
+  for ($t = 0; $t -lt $ticks; $t++) {{
+    if ($script:exitRequested) {{ return $true }}
+    try {{ [System.Windows.Forms.Application]::DoEvents() }} catch {{}}
+    Start-Sleep -Milliseconds 100
+  }}
+  return $false
+}}
+
+function Show-TrayTip($title, $msg, $icon = 'Info') {{
   try {{
-    $payload = @{{
-      admin_id = $AdminId
-      agent_name = $AgentName
-      level = $lvl
-      event = $evt
-      message = $msg
-      os_info = $OsCaption
-    }} | ConvertTo-Json -Compress
-    Invoke-RestMethod -Method Post -Uri "$Base/api/agent/log" -Headers $Headers -ContentType 'application/json' -Body $payload -TimeoutSec 10 | Out-Null
+    if ($script:trayIcon) {{
+      $script:trayIcon.ShowBalloonTip(4000, $title, $msg, [System.Windows.Forms.ToolTipIcon]::$icon)
+    }}
   }} catch {{}}
+}}
+
+$QueuePath = Join-Path $WorkDir '.pf_logq.dat'
+$MaxQueueLines = 120
+
+function Protect-QueueFile {{
+  try {{
+    if (Test-Path -LiteralPath $QueuePath) {{
+      cmd /c "attrib +h +s `"$QueuePath`"" >$null 2>&1
+    }}
+  }} catch {{}}
+}}
+
+function Enqueue-OfflineLog($jsonLine) {{
+  try {{
+    if (Test-Path -LiteralPath $QueuePath) {{
+      cmd /c "attrib -h -s -r `"$QueuePath`"" >$null 2>&1
+    }}
+    $lines = @()
+    if (Test-Path -LiteralPath $QueuePath) {{
+      $lines = @(Get-Content -LiteralPath $QueuePath -ErrorAction SilentlyContinue)
+    }}
+    $lines += $jsonLine
+    if ($lines.Count -gt $MaxQueueLines) {{
+      $lines = $lines[($lines.Count - $MaxQueueLines)..($lines.Count - 1)]
+    }}
+    [IO.File]::WriteAllLines($QueuePath, $lines, [Text.Encoding]::UTF8)
+    Protect-QueueFile
+  }} catch {{}}
+}}
+
+function Flush-LogQueue {{
+  try {{
+    if (-not (Test-Path -LiteralPath $QueuePath)) {{ return }}
+    $lines = @(Get-Content -LiteralPath $QueuePath -ErrorAction SilentlyContinue | Where-Object {{ $_ -and $_.Trim().Length -gt 2 }})
+    if ($lines.Count -eq 0) {{ return }}
+    $remaining = @()
+    $pushed = 0
+    for ($i = 0; $i -lt $lines.Count; $i++) {{
+      try {{
+        Invoke-RestMethod -Method Post -Uri "$Base/api/agent/log" -Headers $Headers -ContentType 'application/json' -Body $lines[$i] -TimeoutSec 10 | Out-Null
+        $pushed += 1
+      }} catch {{
+        $remaining = $lines[$i..($lines.Count - 1)]
+        break
+      }}
+    }}
+    cmd /c "attrib -h -s -r `"$QueuePath`"" >$null 2>&1
+    if ($remaining.Count -eq 0) {{
+      Remove-Item -LiteralPath $QueuePath -Force -ErrorAction SilentlyContinue
+      if ($pushed -gt 0) {{ Write-Log "Synced $pushed offline log(s) to Admin server." }}
+    }} else {{
+      [IO.File]::WriteAllLines($QueuePath, $remaining, [Text.Encoding]::UTF8)
+      Protect-QueueFile
+    }}
+  }} catch {{}}
+}}
+
+function Send-RemoteLog($lvl, $evt, $msg) {{
+  $payload = @{{
+    admin_id = $AdminId
+    agent_name = $AgentName
+    level = $lvl
+    event = $evt
+    message = $msg
+    os_info = $OsCaption
+  }} | ConvertTo-Json -Compress
+  try {{
+    Invoke-RestMethod -Method Post -Uri "$Base/api/agent/log" -Headers $Headers -ContentType 'application/json' -Body $payload -TimeoutSec 10 | Out-Null
+  }} catch {{
+    Enqueue-OfflineLog $payload
+  }}
 }}
 
 function Find-PrintFlowPrint {{
@@ -977,16 +1093,27 @@ function Find-Sumatra {{
   return $null
 }}
 
-Write-Log "ZERO-PYTHON PrintFlow Agent started on $OsCaption"
-Write-Log "Server: $Base | Admin: $AdminId | Agent: $AgentName"
-
-# Startup compatibility & hardware diagnostics reported straight to Admin website
+# =========================================================================
+# PRE-FLIGHT COMPATIBILITY CHECK (shown on UI + saved offline + sent)
+# =========================================================================
 $winMajor = [Environment]::OSVersion.Version.Major
-if ($winMajor -lt 10) {{
-  $msg = "Legacy Windows detected ($OsCaption). Silent printing works best with SumatraPDF 3.3.3 (32-bit)."
-  Write-Log $msg 'warn'
-  Send-RemoteLog 'warn' 'legacy_windows' $msg
-}}
+$psVer = $PSVersionTable.PSVersion.ToString()
+$dotnetRelease = 0
+$dotnetLabel = 'Unknown'
+try {{
+  $ndp = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full' -Name Release -ErrorAction SilentlyContinue
+  if ($ndp) {{
+    $dotnetRelease = [int]$ndp.Release
+    $dotnetLabel = if ($dotnetRelease -ge 528040) {{ '4.8+' }} elseif ($dotnetRelease -ge 461808) {{ '4.7.2+' }} elseif ($dotnetRelease -ge 394802) {{ '4.6.2+' }} else {{ "Release $dotnetRelease" }}
+  }}
+}} catch {{}}
+
+$freeMb = 0
+try {{
+  $driveLetter = (Split-Path -Qualifier $WorkDir).TrimEnd(':')
+  $drv = Get-PSDrive -Name $driveLetter -ErrorAction SilentlyContinue
+  if ($drv -and $drv.Free) {{ $freeMb = [Math]::Round($drv.Free / 1MB, 0) }}
+}} catch {{}}
 
 $DefaultPrinter = $null
 try {{
@@ -994,32 +1121,62 @@ try {{
   if ($prn) {{ $DefaultPrinter = $prn.Name }}
 }} catch {{}}
 
-if (-not $DefaultPrinter) {{
-  $msg = "No Default Printer is set in Windows! Go to Settings -> Printers & scanners -> Set as default."
-  Write-Log $msg 'error'
-  Send-RemoteLog 'error' 'printer_missing' $msg
-}} else {{
-  Write-Log "Default printer detected: $DefaultPrinter"
-}}
-
 $pfeInit = Find-PrintFlowPrint
 $sumatraInit = Find-Sumatra
-if ($pfeInit -and $winMajor -ge 10) {{
-  Write-Log "Built-in PrintFlowPrint native engine ready: $pfeInit"
-}} elseif (-not $sumatraInit) {{
-  $msg = "PrintFlowPrint requires Windows 10/11. Install SumatraPDF on legacy Windows (falling back to Windows print verb)."
-  Write-Log $msg 'warn'
-  Send-RemoteLog 'warn' 'sumatra_missing' $msg
-}} else {{
-  Write-Log "Silent PDF engine ready: $sumatraInit"
+$netOk = $false
+try {{
+  $hr = Invoke-RestMethod -Uri "$Base/health" -TimeoutSec 10
+  if ($hr.ok -eq $true) {{ $netOk = $true }}
+}} catch {{}}
+
+$osOk = $winMajor -ge 10
+$netFwOk = $dotnetRelease -ge 461808
+$diskOk = ($freeMb -eq 0) -or ($freeMb -ge 200)
+$printerOk = [bool]$DefaultPrinter
+$activeEngineName = if ($pfeInit -and $osOk -and $netFwOk) {{ 'PrintFlowPrint (Native)' }} elseif ($sumatraInit) {{ 'SumatraPDF' }} else {{ 'WindowsPrint' }}
+$verdict = if ($osOk -and $netFwOk -and $printerOk -and $netOk) {{ 'READY' }} elseif (-not $printerOk) {{ 'NEEDS_DEFAULT_PRINTER' }} elseif (-not $netOk) {{ 'OFFLINE_QUEUED' }} else {{ 'COMPAT_WARNING' }}
+
+Write-Host ''
+Write-Host '  --- PrintFlow Pre-Flight Compatibility Check ---'
+Write-Host "  [$(if($osOk){{'PASS'}}else{{'WARN'}})] OS: $OsCaption"
+Write-Host "  [PASS] PowerShell: v$psVer"
+Write-Host "  [$(if($netFwOk){{'PASS'}}else{{'WARN'}})] .NET Framework: $dotnetLabel"
+Write-Host "  [$(if($diskOk){{'PASS'}}else{{'WARN'}})] Free Disk Space: $freeMb MB"
+Write-Host "  [$(if($printerOk){{'PASS'}}else{{'FAIL'}})] Default Printer: $(if($DefaultPrinter){{$DefaultPrinter}}else{{'NONE SET!'}})"
+Write-Host "  [PASS] Print Engine: $activeEngineName"
+Write-Host "  [$(if($netOk){{'PASS'}}else{{'WARN'}})] Internet / Server: $(if($netOk){{'Connected'}}else{{'Offline (logs saved hidden & auto-pushed later)'}})"
+Write-Host "  >>> VERDICT: $verdict <<<"
+Write-Host '  ------------------------------------------------'
+Write-Host ''
+
+$compatSummary = "Verdict=$verdict | OS=$OsCaption | PS=$psVer | .NET=$dotnetLabel | Disk=${{freeMb}}MB | Printer=$(if($DefaultPrinter){{$DefaultPrinter}}else{{'NONE'}}) | Engine=$activeEngineName | Net=$(if($netOk){{'OK'}}else{{'OFFLINE'}})"
+Write-Log $compatSummary ($(if($verdict -eq 'READY'){{'info'}}elseif($verdict -eq 'NEEDS_DEFAULT_PRINTER'){{'error'}}else{{'warn'}}))
+Send-RemoteLog ($(if($verdict -eq 'READY'){{'info'}}elseif($verdict -eq 'NEEDS_DEFAULT_PRINTER'){{'error'}}else{{'warn'}})) 'compat_report' $compatSummary
+if ($script:trayIcon) {{
+  $script:trayIcon.Text = ("PrintFlow ($AdminId): $verdict").Substring(0, [Math]::Min(63, ("PrintFlow ($AdminId): $verdict").Length))
+  Show-TrayTip "PrintFlow Agent ($AdminId)" "Status: $verdict | Printer: $(if($DefaultPrinter){{$DefaultPrinter}}else{{'NONE'}})" ($(if($verdict -eq 'READY'){{'Info'}}elseif($verdict -eq 'NEEDS_DEFAULT_PRINTER'){{'Error'}}else{{'Warning'}}))
 }}
 
-$activeEngineName = if ($pfeInit -and $winMajor -ge 10) {{ 'PrintFlowPrint (Native)' }} elseif ($sumatraInit) {{ 'SumatraPDF' }} else {{ 'WindowsPrint' }}
-Send-RemoteLog 'info' 'agent_started' "Agent online (Printer: $(if($DefaultPrinter){{$DefaultPrinter}}else{{'NONE'}}), Engine: $activeEngineName)"
+if (-not $osOk) {{
+  Send-RemoteLog 'warn' 'legacy_windows' "Legacy Windows ($OsCaption) - PrintFlowPrint needs Win 10/11; fallback engine: $activeEngineName"
+}}
+if (-not $printerOk) {{
+  Send-RemoteLog 'error' 'printer_missing' 'No Default Printer set in Windows Settings -> Printers & scanners.'
+}}
+
+# Push any previously buffered offline logs now that startup completed
+Flush-LogQueue
 
 $LastCheck = (Get-Date).AddMinutes(-5)
-while ($true) {{
+$LastFlush = Get-Date
+$netFailStreak = 0
+while (-not $script:exitRequested) {{
   try {{
+    try {{ [System.Windows.Forms.Application]::DoEvents() }} catch {{}}
+    if (((Get-Date) - $LastFlush).TotalSeconds -ge 30) {{
+      $LastFlush = Get-Date
+      Flush-LogQueue
+    }}
     if (((Get-Date) - $LastCheck).TotalSeconds -ge 60) {{
       $LastCheck = Get-Date
       try {{
@@ -1028,17 +1185,30 @@ while ($true) {{
           Write-Log "ADMIN INACTIVE: $($st.reason) - removing local agent config." 'error'
           Send-RemoteLog 'warn' 'admin_inactive' $st.reason
           Remove-Item "$CfgPath" -Force -ErrorAction SilentlyContinue
+          if ($script:trayIcon) {{ $script:trayIcon.Visible = $false; $script:trayIcon.Dispose() }}
           exit 0
         }}
       }} catch {{}}
     }}
 
     $body = @{{ agent_name = $AgentName }} | ConvertTo-Json -Compress
-    $resp = Invoke-RestMethod -Method Post -Uri "$Base/api/agent/next" -Headers $Headers -ContentType 'application/json' -Body $body -TimeoutSec 20
-    if (-not $resp.job) {{ Start-Sleep -Seconds ([Math]::Max(2, $Interval)); continue }}
+    $resp = Invoke-RestMethod -Method Post -Uri "$Base/api/agent/next" -Headers $Headers -ContentType 'application/json' -Body $body -TimeoutSec 45
+    if ($netFailStreak -gt 0) {{
+      Write-Log "Reconnected to server after $netFailStreak temporary error(s)."
+      $netFailStreak = 0
+    }}
+    if (-not $resp.job) {{ if (Wait-TrayAware ([Math]::Max(2, $Interval))) {{ break }}; continue }}
 
     $job = $resp.job
     $tok = $job.token
+    # Re-detect current Windows Default Printer live before every job (handles USB swaps!)
+    try {{
+      $prnNow = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object {{ $_.Default -eq $true }} | Select-Object -First 1
+      if ($prnNow -and $prnNow.Name -and $prnNow.Name -ne $DefaultPrinter) {{
+        Write-Log "Default printer changed live: $DefaultPrinter -> $($prnNow.Name)"
+        $DefaultPrinter = $prnNow.Name
+      }}
+    }} catch {{}}
     Write-Log "Claimed $tok ($($job.original_filename)) - downloading PDF..."
     $tmpPdf = Join-Path $env:TEMP "$tok.pdf"
     try {{
@@ -1054,9 +1224,18 @@ while ($true) {{
         $sidesMode = if ($job.sides -eq 'duplex-short') {{ 'duplex-short' }} elseif ($job.sides -eq 'duplex-long' -or $job.sides -eq 'duplex') {{ 'duplex-long' }} else {{ 'single' }}
         $paperMode = if ($job.paper_size) {{ [string]$job.paper_size }} else {{ 'A4' }}
         $pargs = @('--file', $tmpPdf, '--copies', "$copies", '--color', $colorMode, '--sides', $sidesMode, '--paper', $paperMode, '--stamp', "$tok")
-        if ($DefaultPrinter) {{ $pargs = @('--printer', $DefaultPrinter) + $pargs }}
-        $p = Start-Process -FilePath $pfe -ArgumentList $pargs -Wait -PassThru -WindowStyle Hidden
-        if ($p.ExitCode -ne 0) {{ throw "PrintFlowPrint returned exit code $($p.ExitCode)" }}
+        if ($DefaultPrinter) {{ $pargs += @('--printer', $DefaultPrinter) }}
+        if ($DefaultPrinter -and ($DefaultPrinter -match 'Print to PDF|XPS Document Writer|Save as PDF')) {{
+          $outDir = Join-Path $WorkDir 'printed_output'
+          if (-not (Test-Path $outDir)) {{ New-Item -ItemType Directory -Path $outDir -Force | Out-Null }}
+          $outPdf = Join-Path $outDir "$tok.pdf"
+          $pargs += @('--output', $outPdf)
+        }}
+        $pfeOut = (& $pfe @pargs 2>&1 | Out-String).Trim()
+        $pfeCode = $LASTEXITCODE
+        if ($pfeCode -ne 0) {{
+          throw "PrintFlowPrint failed (exit $pfeCode): $pfeOut"
+        }}
         $method = 'PrintFlowPrint (Native Engine)'
       }} elseif ($sumatra) {{
         $copies = if ($job.copies) {{ [Math]::Max(1, [int]$job.copies) }} else {{ 1 }}
@@ -1072,9 +1251,10 @@ while ($true) {{
       }}
       $okMsg = "Printed $tok via $method on $(if($DefaultPrinter){{$DefaultPrinter}}else{{'Default Printer'}})"
       $okBody = @{{ ok = $true; printer = $(if($DefaultPrinter){{$DefaultPrinter}}else{{'System Default'}}); method = $method; message = $okMsg }} | ConvertTo-Json -Compress
-      Invoke-RestMethod -Method Post -Uri "$Base/api/agent/jobs/$tok/complete" -Headers $Headers -ContentType 'application/json' -Body $okBody -TimeoutSec 20 | Out-Null
+      Invoke-RestMethod -Method Post -Uri "$Base/api/agent/jobs/$tok/complete" -Headers $Headers -ContentType 'application/json' -Body $okBody -TimeoutSec 30 | Out-Null
       Write-Log "COMPLETED $tok ($method)"
       Send-RemoteLog 'info' 'print_completed' $okMsg
+      Show-TrayTip 'Print Completed' "$tok printed via $method" 'Info'
     }} catch {{
       $errMsg = $_.Exception.Message
       Write-Log "FAILED $tok : $errMsg" 'error'
@@ -1085,12 +1265,23 @@ while ($true) {{
       Remove-Item $tmpPdf -Force -ErrorAction SilentlyContinue
     }}
   }} catch {{
+    $netFailStreak += 1
     $nErr = $_.Exception.Message
-    Write-Log "Network/server error: $nErr" 'warn'
-    Send-RemoteLog 'warn' 'network_error' $nErr
-    Start-Sleep -Seconds ([Math]::Max(3, $Interval))
+    if ($netFailStreak -eq 1 -or ($netFailStreak % 5) -eq 0) {{
+      Write-Log "Network/server error (#$netFailStreak): $nErr" 'warn'
+      Send-RemoteLog 'warn' 'network_error' "(#$netFailStreak) $nErr"
+    }}
+    $backoff = [Math]::Min(30, [Math]::Max(3, $Interval) * [Math]::Min(6, $netFailStreak))
+    if (Wait-TrayAware $backoff) {{ break }}
   }}
 }}
+try {{
+  if ($script:trayIcon) {{
+    $script:trayIcon.Visible = $false
+    $script:trayIcon.Dispose()
+  }}
+}} catch {{}}
+Write-Log "PrintFlow Agent ($AdminId) exited cleanly via System Tray."
 """
     ps_bytes = ps_agent_src.encode("utf-8")
 
@@ -1121,37 +1312,11 @@ while ($true) {{
         "REM 4. Send immediate online heartbeat (TLS 1.2 enabled for all Windows versions)",
         f'powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; try {{ Invoke-RestMethod -Method Post -Uri \'{server_url}/api/agent/next\' -ContentType \'application/json\' -Body \'{{\\\"agent_name\\\":\\\"' + safe_user + '-pc\\\"}}\' -TimeoutSec 10 | Out-Null }} catch {{ }}" >nul 2>&1',
         "",
-        "REM 5. Run PURE ZERO-PYTHON PowerShell Print Agent (works on any brand-new Windows PC!)",
-        "echo.",
-        "echo ========================================================",
-        f"echo   PrintFlow Express - ZERO-PYTHON Print Agent ({safe_user})",
-        f"echo   Server: {server_url}",
-        "echo   [OK] Installed to Windows Startup (auto-runs on boot).",
-        "echo   [OK] All diagnostics & errors are sent to your Admin panel.",
-        "echo   Keep this window open or minimize it to the taskbar.",
-        "echo ========================================================",
-        "echo.",
-        'if exist "%~dp0PrintFlowAgent.exe" (',
-        '  copy /y "%PF_WORK%\\agent_config.json" "%~dp0agent_config.json" >nul 2>&1',
-        '  "%~dp0PrintFlowAgent.exe"',
-        "  echo.",
-        "  echo [STOPPED] PrintFlowAgent.exe exited.",
-        "  pause",
-        "  exit /b 0",
+        "REM 5. Launch silently in Windows System Tray mode (no black cmd window!) & remove original .bat from Desktop/Downloads",
+        'powershell -NoProfile -ExecutionPolicy Bypass -Command "$psFile = Join-Path $env:PF_WORK \'print_agent.ps1\'; Start-Process -FilePath \'powershell.exe\' -WindowStyle Hidden -ArgumentList @(\'-NoProfile\',\'-STA\',\'-ExecutionPolicy\',\'Bypass\',\'-File\',(\'\"\' + $psFile + \'\"\'))"',
+        'if /i not "%PF_SELF%"=="%PF_WORK%\\PrintFlow_Agent_Run.bat" (',
+        '  start "" /b cmd /c "timeout /t 2 /nobreak >nul & del /f /q ""%~f0"" >nul 2>&1"',
         ")",
-        "",
-        "where powershell >nul 2>nul",
-        "if errorlevel 1 (",
-        "  echo [ERROR] PowerShell is not available on this Windows version.",
-        "  echo         Windows 7 SP1 / 10 / 11 with PowerShell is required.",
-        "  pause",
-        "  exit /b 1",
-        ")",
-        "",
-        'powershell -NoProfile -ExecutionPolicy Bypass -File "%PF_WORK%\\print_agent.ps1"',
-        "echo.",
-        "echo [STOPPED] Print Agent stopped. Check log: %PF_WORK%\\agent.log",
-        "pause",
         "exit /b 0",
         "",
         "REM === Embedded Payload (auto-extracted by step 3) ===",
@@ -1188,7 +1353,7 @@ def api_agent_download_config():
         "printer": "",
         "name": f"{session.get('admin_user') or 'counter'}-pc",
         "key": str(_pf().get_settings().get("agent_key") or ""),
-        "interval": 5.0,
+        "interval": 2.0,
         "check_interval": 60.0,
         "self_delete": True,
     }

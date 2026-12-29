@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="{{ branding.brand_color if branding and branding.brand_color else '#4f46e5' }}">
+  <link rel="dns-prefetch" href="https://fonts.googleapis.com">
+  <link rel="dns-prefetch" href="https://fonts.gstatic.com">
   {% set _brand_name = branding.shop_name if branding and branding.shop_name else settings.shop_name %}
   {% set _brand_tpl = branding.brand_template if branding and branding.brand_template else 'classic' %}
   <title>{% block title %}{{ _brand_name }}{% endblock %} — {{ _brand_name }}</title>
@@ -76,6 +79,10 @@
       {% endif %}
     </header>
 
+    <div id="pfOfflineBanner" role="alert" style="display:none;background:#fef2f2;color:#b91c1c;border-bottom:1px solid #fecaca;padding:0.48rem 0.9rem;font-size:0.8rem;font-weight:700;text-align:center;">
+      No internet connection — waiting to reconnect…
+    </div>
+
     <main class="user-main">
       {% block content %}{% endblock %}
     </main>
@@ -83,11 +90,18 @@
     {% block bottom_bar %}{% endblock %}
   </div>
 
-  <script src="{{ url_for('static', filename='js/loading_overlay.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/loading_overlay.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/field_validation.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/upload_optimizer.js') }}"></script>
   {% block scripts %}{% endblock %}
-  <script src="{{ url_for('static', filename='js/i18n.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/i18n.js') }}"></script>
   <script>
     (function () {
+      const offBanner = document.getElementById('pfOfflineBanner');
+      const syncNet = () => { if (offBanner) offBanner.style.display = navigator.onLine ? 'none' : 'block'; };
+      window.addEventListener('online', syncNet);
+      window.addEventListener('offline', syncNet);
+      syncNet();
       // Dark / Light mode toggle
       const themeBtn = document.getElementById('userThemeBtn');
       const applyTheme = (mode) => {

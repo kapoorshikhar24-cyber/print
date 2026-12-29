@@ -109,7 +109,7 @@
             <div class="sb-profile-sub">@{{ _adm_user }} · {{ 'Operator' if _adm_role == 'sub_user' else 'Admin' }}</div>
           </div>
         </div>
-        <a class="sb-link" href="{{ url_for('print_portal') }}" target="_blank">
+        <a class="sb-link" href="{{ url_for('print_portal', admin=_adm_user) }}" target="_blank">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           <span>Open User Flow</span>
         </a>
@@ -665,7 +665,7 @@
                 </div>
                 <div class="btn-row" style="margin-top:0.85rem;flex-wrap:wrap;">
                   <button type="submit" class="btn btn-primary">Save Branding &amp; Update Portal</button>
-                  <a class="btn btn-secondary" href="{{ url_for('print_portal', station=admin_user or 'Counter 1') }}" target="_blank">Preview My Customer Portal →</a>
+                  <a class="btn btn-secondary" href="{{ url_for('print_portal', admin=admin_user or 'admin', station=admin_user or 'Counter 1') }}" target="_blank">Preview My Customer Portal →</a>
                   <button type="button" class="btn btn-secondary" id="brRemoveLogoBtn">Remove Logo</button>
                 </div>
               </form>
@@ -958,7 +958,8 @@
     window.PRINTFLOW_ALLOWED_PANELS = {{ (allowed_panels if allowed_panels is defined else ['queue','qr','pricing','printer','history','coupons','analytics','branding','schedule']) | tojson }};
     window.PRINTFLOW_ADMIN_USER = {{ (admin_user if admin_user is defined else 'admin') | tojson }};
   </script>
-  <script src="{{ url_for('static', filename='js/loading_overlay.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/loading_overlay.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/field_validation.js') }}"></script>
   <script src="{{ url_for('static', filename='js/admin.js') }}"></script>
 </body>
 </html>

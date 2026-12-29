@@ -257,8 +257,9 @@
     fileMeta.textContent = 'Uploading…';
     submitBtn.disabled = true;
 
+    const uploadFile = window.PFOptimizeFile ? await window.PFOptimizeFile(f) : f;
     const fd = new FormData();
-    fd.append('file', f);
+    fd.append('file', uploadFile);
     try {
       const r = await fetch('/api/draft/upload', { method: 'POST', body: fd });
       const data = await r.json();

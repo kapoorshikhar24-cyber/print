@@ -242,8 +242,11 @@
     fileMeta.textContent = lowName.endsWith('.pdf') ? 'Uploading & reading pages…' : 'Straightening & converting image to PDF…';
     nextBtn.disabled = true;
 
+    const uploadFile = (window.PFOptimizeFile && !(cropCorners && cropCorners.length === 4))
+      ? await window.PFOptimizeFile(file)
+      : file;
     const fd = new FormData();
-    fd.append('file', file);
+    fd.append('file', uploadFile);
     fd.append('station', station);
     if (cropCorners && cropCorners.length === 4) {
       fd.append('crop_corners', JSON.stringify(cropCorners));

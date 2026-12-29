@@ -575,3 +575,146 @@ Traceback (most recent call last):
     ...<4 lines>...
     )
 RuntimeError: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.
+[2026-12-28 17:26:32] [printflow] INFO: Printing job PQ-1252 (waiting for completion confirmation)...
+[2026-12-28 17:26:34] [printflow] ERROR: Queue worker error: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.
+Traceback (most recent call last):
+  File "C:\Code\Python Scripts\Print\app.py", line 986, in _run_qt_pdf
+    "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                   ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\helpers.py", line 239, in url_for
+    return current_app.url_for(
+           ~~~~~~~~~~~~~~~~~~~^
+        endpoint,
+        ^^^^^^^^^
+    ...<4 lines>...
+        **values,
+        ^^^^^^^^^
+    )
+    ^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\app.py", line 1090, in url_for
+    raise RuntimeError(
+    ...<4 lines>...
+    )
+RuntimeError: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "C:\Code\Python Scripts\Print\app.py", line 1338, in _run_print_queue_worker
+    res = dispatch_print_job(next_job, str(s.get("selected_printer", "")))
+  File "C:\Code\Python Scripts\Print\app.py", line 1008, in dispatch_print_job
+    return _run_qt_pdf()
+  File "C:\Code\Python Scripts\Print\app.py", line 1000, in _run_qt_pdf
+    "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                   ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\helpers.py", line 239, in url_for
+    return current_app.url_for(
+           ~~~~~~~~~~~~~~~~~~~^
+        endpoint,
+        ^^^^^^^^^
+    ...<4 lines>...
+        **values,
+        ^^^^^^^^^
+    )
+    ^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\app.py", line 1090, in url_for
+    raise RuntimeError(
+    ...<4 lines>...
+    )
+RuntimeError: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.
+[2026-12-28 17:32:07] [printflow] INFO: Printing job PQ-5654 (waiting for completion confirmation)...
+[2026-12-28 17:32:07] [printflow] WARNING: Auto-print failed for PQ-5654: PDF file not found on disk.
+[2026-12-29 10:59:00] [printflow] INFO: Printing job PQ-8813 (waiting for completion confirmation)...
+[2026-12-29 10:59:02] [printflow] ERROR: Queue worker error: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.
+Traceback (most recent call last):
+  File "C:\Code\Python Scripts\Print\app.py", line 986, in _run_qt_pdf
+    "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                   ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\helpers.py", line 239, in url_for
+    return current_app.url_for(
+           ~~~~~~~~~~~~~~~~~~~^
+        endpoint,
+        ^^^^^^^^^
+    ...<4 lines>...
+        **values,
+        ^^^^^^^^^
+    )
+    ^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\app.py", line 1090, in url_for
+    raise RuntimeError(
+    ...<4 lines>...
+    )
+RuntimeError: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "C:\Code\Python Scripts\Print\app.py", line 1338, in _run_print_queue_worker
+    res = dispatch_print_job(next_job, str(s.get("selected_printer", "")))
+  File "C:\Code\Python Scripts\Print\app.py", line 1008, in dispatch_print_job
+    return _run_qt_pdf()
+  File "C:\Code\Python Scripts\Print\app.py", line 1000, in _run_qt_pdf
+    "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                   ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\helpers.py", line 239, in url_for
+    return current_app.url_for(
+           ~~~~~~~~~~~~~~~~~~~^
+        endpoint,
+        ^^^^^^^^^
+    ...<4 lines>...
+        **values,
+        ^^^^^^^^^
+    )
+    ^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\app.py", line 1090, in url_for
+    raise RuntimeError(
+    ...<4 lines>...
+    )
+RuntimeError: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.
+[2026-12-29 13:31:30] [printflow] INFO: Printing job PQ-3706 (waiting for completion confirmation)...
+[2026-12-29 13:31:34] [printflow] ERROR: Queue worker error: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.
+Traceback (most recent call last):
+  File "C:\Code\Python Scripts\Print\app.py", line 998, in _run_qt_pdf
+    "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                   ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\helpers.py", line 239, in url_for
+    return current_app.url_for(
+           ~~~~~~~~~~~~~~~~~~~^
+        endpoint,
+        ^^^^^^^^^
+    ...<4 lines>...
+        **values,
+        ^^^^^^^^^
+    )
+    ^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\app.py", line 1090, in url_for
+    raise RuntimeError(
+    ...<4 lines>...
+    )
+RuntimeError: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "C:\Code\Python Scripts\Print\app.py", line 1350, in _run_print_queue_worker
+    res = dispatch_print_job(next_job, str(s.get("selected_printer", "")))
+  File "C:\Code\Python Scripts\Print\app.py", line 1020, in dispatch_print_job
+    return _run_qt_pdf()
+  File "C:\Code\Python Scripts\Print\app.py", line 1012, in _run_qt_pdf
+    "preview_url": url_for("serve_job_file", token=job_row["token"]),
+                   ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\helpers.py", line 239, in url_for
+    return current_app.url_for(
+           ~~~~~~~~~~~~~~~~~~~^
+        endpoint,
+        ^^^^^^^^^
+    ...<4 lines>...
+        **values,
+        ^^^^^^^^^
+    )
+    ^
+  File "C:\Users\kapoo\AppData\Roaming\Python\Python314\site-packages\flask\app.py", line 1090, in url_for
+    raise RuntimeError(
+    ...<4 lines>...
+    )
+RuntimeError: Unable to build URLs outside an active request without 'SERVER_NAME' configured. Also configure 'APPLICATION_ROOT' and 'PREFERRED_URL_SCHEME' as needed.

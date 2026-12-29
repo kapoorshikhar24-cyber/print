@@ -183,10 +183,30 @@
     return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
   }
 
+  let lastEtaReason = '';
+  let lastStatusSeen = null;
+
   function renderJob(j) {
     maybeFireReadyNotification(j.status);
+    const statusChanged = lastStatusSeen !== j.status;
+    lastStatusSeen = j.status;
     currentStatus = j.status;
-    liveSeconds = Math.max(0, Number(j.eta_seconds || 0));
+
+    const serverEta = Math.max(0, Number(j.eta_seconds || 0));
+    let timerResetNotice = '';
+    if (statusChanged || liveSeconds === 0 && serverEta > 10) {
+      liveSeconds = serverEta;
+    } else if (serverEta < liveSeconds) {
+      // Server confirms we're closer — move forward smoothly
+      liveSeconds = serverEta;
+    } else if (serverEta - liveSeconds > 10) {
+      // Real delay occurred (e.g. retry, error, or updated queue ahead) — inform user!
+      liveSeconds = serverEta;
+      timerResetNotice = j.eta_reason
+        ? `Timer updated: ${j.eta_reason}`
+        : 'Timer updated because the job was retried or queue changed.';
+    }
+    lastEtaReason = j.eta_reason || '';
 
     pill.className = `status-pill status-${j.status}`;
     pill.textContent = j.status;
@@ -210,27 +230,41 @@
     if (j.status === 'queued') {
       headline.textContent = 'You are in the Queue!';
       timerCard.style.display = 'block';
-      timerCard.style.background = '#fffbeb';
-      timerCard.style.borderColor = '#fde68a';
-      posLabel.style.color = '#b45309';
-      countdownEl.style.color = '#92400e';
-      etaText.style.color = '#a16207';
+      timerCard.style.background = j.print_error ? '#fef2f2' : '#fffbeb';
+      timerCard.style.borderColor = j.print_error ? '#fecaca' : '#fde68a';
+      posLabel.style.color = j.print_error ? '#b91c1c' : '#b45309';
+      countdownEl.style.color = j.print_error ? '#991b1b' : '#92400e';
+      etaText.style.color = j.print_error ? '#b91c1c' : '#a16207';
       posLabel.textContent = j.queue_position ? `Position #${j.queue_position} in Queue` : 'Waiting in Queue';
-      countdownEl.textContent = fmtMMSS(liveSeconds);
-      etaText.textContent = j.print_error
-        ? 'Printer needs attention — operator notified'
-        : (j.eta_label ? `Your print should start in ${j.eta_label}` : 'Waiting for printer');
+      countdownEl.textContent = liveSeconds > 0 ? fmtMMSS(liveSeconds) : 'Waiting…';
+      if (j.print_error) {
+        etaText.textContent = `Issue: ${j.print_error} — shop operator notified.`;
+      } else if (timerResetNotice) {
+        etaText.textContent = timerResetNotice;
+      } else if (j.eta_reason) {
+        etaText.textContent = j.eta_reason;
+      } else {
+        etaText.textContent = j.eta_label ? `Your print should start in ${j.eta_label}` : 'Waiting for printer';
+      }
     } else if (j.status === 'printing') {
       headline.textContent = 'Printing Now!';
       timerCard.style.display = 'block';
-      timerCard.style.background = '#eff6ff';
-      timerCard.style.borderColor = '#bfdbfe';
-      posLabel.style.color = '#1d4ed8';
-      countdownEl.style.color = '#1e40af';
-      etaText.style.color = '#1d4ed8';
+      timerCard.style.background = j.print_error ? '#fef2f2' : '#eff6ff';
+      timerCard.style.borderColor = j.print_error ? '#fecaca' : '#bfdbfe';
+      posLabel.style.color = j.print_error ? '#b91c1c' : '#1d4ed8';
+      countdownEl.style.color = j.print_error ? '#991b1b' : '#1e40af';
+      etaText.style.color = j.print_error ? '#b91c1c' : '#1d4ed8';
       posLabel.textContent = j.printed_to ? `Printing on ${j.printed_to}` : 'Printing on machine';
-      countdownEl.textContent = fmtMMSS(liveSeconds);
-      etaText.textContent = j.print_method ? `Dispatched automatically via ${j.print_method}` : 'Almost ready — please wait at the counter';
+      countdownEl.textContent = liveSeconds > 0 ? fmtMMSS(liveSeconds) : 'Finishing…';
+      if (j.print_error) {
+        etaText.textContent = `Issue: ${j.print_error} — waiting for printer recovery.`;
+      } else if (timerResetNotice) {
+        etaText.textContent = timerResetNotice;
+      } else if (j.eta_reason) {
+        etaText.textContent = j.eta_reason;
+      } else {
+        etaText.textContent = j.print_method ? `Dispatched automatically via ${j.print_method}` : 'Almost ready — please wait at the counter';
+      }
     } else if (j.status === 'ready') {
       headline.textContent = 'Ready for Pickup!';
       timerCard.style.display = 'none';
@@ -245,11 +279,18 @@
 
   renderJob({{ job | tojson }});
 
-  // Smooth 1-second local countdown tick
+  // Smooth 1-second local countdown tick (never loops back to 00:15!)
   setInterval(() => {
-    if ((currentStatus === 'queued' || currentStatus === 'printing') && liveSeconds > 0) {
-      liveSeconds -= 1;
-      countdownEl.textContent = fmtMMSS(liveSeconds);
+    if (currentStatus === 'queued' || currentStatus === 'printing') {
+      if (liveSeconds > 0) {
+        liveSeconds -= 1;
+        countdownEl.textContent = fmtMMSS(liveSeconds);
+      } else {
+        countdownEl.textContent = currentStatus === 'printing' ? 'Finishing…' : 'Waiting…';
+        if (lastEtaReason && !etaText.textContent.includes('Issue:')) {
+          etaText.textContent = lastEtaReason;
+        }
+      }
     }
   }, 1000);
 

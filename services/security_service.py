@@ -103,3 +103,68 @@ def check_pdf_file_safe(file_path: Path) -> tuple[bool, str]:
     except OSError as exc:
         return False, str(exc)
     return validate_safe_upload_bytes(data, file_path.suffix)
+
+
+# ---------------------------------------------------------------------------
+# Field-Level Input Validation & Security Helpers
+# ---------------------------------------------------------------------------
+_PERSON_NAME_RE = re.compile(r"^[A-Za-z\u00C0-\u024F\u0900-\u097F .'\-]+$")
+_PHONE_DIGITS_RE = re.compile(r"^\d+$")
+
+
+def validate_person_name(
+    value: str,
+    field_label: str = "Name",
+    required: bool = False,
+    min_len: int = 2,
+    max_len: int = 80,
+) -> tuple[bool, str, str]:
+    """Allow letters (English/Unicode/Devanagari), spaces, '.', \"'\", '-' ONLY — reject digits & HTML/script chars.
+
+    Returns (ok, cleaned_value, error_message).
+    """
+    cleaned = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not cleaned:
+        if required:
+            return False, "", f"{field_label} is required."
+        return True, "", ""
+    if len(cleaned) > max_len:
+        return False, "", f"{field_label} must be {max_len} characters or fewer."
+    if any(ch.isdigit() for ch in cleaned):
+        return False, "", f"{field_label} cannot contain numbers. Please use letters only."
+    if any(ch in cleaned for ch in ("<", ">", "{", "}", ";", "`", "$")):
+        return False, "", f"{field_label} contains disallowed characters."
+    if not _PERSON_NAME_RE.match(cleaned):
+        return False, "", f"{field_label} may only contain letters, spaces, dots, hyphens, or apostrophes."
+    if len(cleaned) < min_len:
+        return False, "", f"{field_label} must be at least {min_len} characters."
+    return True, cleaned, ""
+
+
+def validate_phone_number(
+    value: str,
+    field_label: str = "Phone number",
+    required: bool = False,
+    min_digits: int = 7,
+    max_digits: int = 15,
+) -> tuple[bool, str, str]:
+    """Allow numeric digits only (stripping benign spaces/hyphens/leading +). Reject letters & invalid symbols.
+
+    Returns (ok, cleaned_digits, error_message).
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        if required:
+            return False, "", f"{field_label} is required."
+        return True, "", ""
+    # Reject any alphabetic or suspicious characters immediately
+    if any(ch.isalpha() for ch in raw):
+        return False, "", f"{field_label} must contain numbers only — letters are not allowed."
+    compact = raw.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
+    if compact.startswith("+"):
+        compact = compact[1:]
+    if not _PHONE_DIGITS_RE.match(compact):
+        return False, "", f"{field_label} must contain digits only (0-9)."
+    if len(compact) < min_digits or len(compact) > max_digits:
+        return False, "", f"{field_label} must be between {min_digits} and {max_digits} digits."
+    return True, compact, ""

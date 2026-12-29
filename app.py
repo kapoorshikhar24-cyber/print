@@ -135,6 +135,18 @@ app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 if config.IS_VERCEL:
     app.config["SESSION_COOKIE_SECURE"] = True
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 86400  # 24h static asset cache
+
+
+@app.after_request
+def add_performance_and_security_headers(resp):
+    """Add browser caching for static assets and standard security headers."""
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if request.path.startswith("/static/") and resp.status_code == 200:
+        resp.headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=604800"
+    return resp
 
 
 # ---------------------------------------------------------------------------
@@ -1133,7 +1145,7 @@ def format_eta_range(seconds: int) -> str:
 
 
 def compute_queue_metadata(db: sqlite3.Connection, settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Calculate live queue position and ETA seconds for every active job (FIFO order)."""
+    """Calculate live per-shop queue position, ETA seconds, and clear delay reasons (FIFO)."""
     rows = db.execute(
         """
         SELECT * FROM print_jobs
@@ -1144,12 +1156,18 @@ def compute_queue_metadata(db: sqlite3.Connection, settings: dict[str, Any]) -> 
 
     now_utc = datetime.now(timezone.utc)
     meta: dict[str, dict[str, Any]] = {}
-    cumulative_wait = 0
-    queued_pos = 0
+    cumulative_by_shop: dict[str, int] = {}
+    pos_by_shop: dict[str, int] = {}
 
     for row in rows:
         est = estimate_job_seconds(row, settings)
         token = row["token"]
+        shop_key = str((row["owner_admin"] if "owner_admin" in row.keys() else "") or "").strip().lower()
+        print_err = str((row["print_error"] if "print_error" in row.keys() else "") or "").strip()
+        if shop_key not in cumulative_by_shop:
+            cumulative_by_shop[shop_key] = 0
+            pos_by_shop[shop_key] = 0
+
         if row["status"] == "printing":
             try:
                 started = datetime.fromisoformat(row["updated_at"])
@@ -1158,24 +1176,46 @@ def compute_queue_metadata(db: sqlite3.Connection, settings: dict[str, Any]) -> 
                 elapsed = max(0, int((now_utc - started).total_seconds()))
             except Exception:
                 elapsed = 0
-            remaining = max(15, est - elapsed)
+            raw_rem = est - elapsed
+            remaining = max(0, raw_rem)
+            overdue = raw_rem <= 0
+            if print_err:
+                reason = f"Printer issue: {print_err}"
+            elif overdue:
+                reason = "Taking longer than estimated — waiting for printer spooler to confirm completion."
+            else:
+                reason = ""
             meta[token] = {
                 "queue_position": 0,
                 "eta_seconds": remaining,
-                "eta_label": format_eta_range(remaining),
+                "eta_label": "finishing up" if overdue else format_eta_range(remaining),
                 "job_est_seconds": est,
+                "eta_overdue": overdue,
+                "eta_reason": reason,
             }
-            cumulative_wait += remaining
+            cumulative_by_shop[shop_key] += max(0, remaining)
         else:
-            queued_pos += 1
-            eta = max(15, cumulative_wait)
+            pos_by_shop[shop_key] += 1
+            pos = pos_by_shop[shop_key]
+            eta = max(0, cumulative_by_shop[shop_key])
+            overdue = eta == 0
+            if print_err:
+                reason = f"Printer issue: {print_err}"
+            elif pos == 1 and eta == 0:
+                reason = "Next in line — waiting for the shop PC/print agent to pick up your job."
+            elif pos > 1:
+                reason = f"{pos - 1} job(s) ahead of you in this shop's queue."
+            else:
+                reason = ""
             meta[token] = {
-                "queue_position": queued_pos,
+                "queue_position": pos,
                 "eta_seconds": eta,
-                "eta_label": format_eta_range(eta),
+                "eta_label": "starting soon" if overdue else format_eta_range(eta),
                 "job_est_seconds": est,
+                "eta_overdue": overdue,
+                "eta_reason": reason,
             }
-            cumulative_wait += est
+            cumulative_by_shop[shop_key] += est
 
     return meta
 
@@ -1550,6 +1590,9 @@ def express_print_portal() -> str:
 @app.route("/print")
 def print_portal() -> str:
     settings = get_settings()
+    admin_q = (request.args.get("admin") or "").strip()
+    if admin_q:
+        session["customer_owner_admin"] = admin_q
     station = request.args.get("station", settings.get("default_station", "Counter 1")).strip() or "Counter 1"
     branding, is_open, closed_msg = _portal_context(settings, station)
     if not is_open:
@@ -1982,6 +2025,23 @@ def _check_qr_download_auth(db, station: str, admin_param: str):
     return None
 
 
+def _ensure_admin_in_qr_url(target_url: str, admin_username: str) -> str:
+    """Guarantee shop-owned QR codes always encode ?admin=<username> (never generic /print)."""
+    owner = (admin_username or "").strip()
+    if not owner or not target_url:
+        return target_url
+    from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+    parsed = urlparse(target_url)
+    # Leave dedicated station fixed-QR URLs (/s/<slug>) untouched
+    if parsed.path.startswith("/s/"):
+        return target_url
+    q = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    if not q.get("admin"):
+        q["admin"] = owner
+        return urlunparse(parsed._replace(query=urlencode(q)))
+    return target_url
+
+
 @app.route("/api/qr/svg")
 def api_qr_svg():
     """Download print-quality infinite-resolution vector SVG QR (strictly owner/super_admin)."""
@@ -2002,6 +2062,8 @@ def api_qr_svg():
         admin_param = str(session.get("admin_parent") or session.get("admin_user") or "")
 
     target_url = request.args.get("url", "").strip() or url_for("print_portal", _external=True)
+    if admin_param:
+        target_url = _ensure_admin_in_qr_url(target_url, admin_param)
     branding = get_shop_branding(db, settings, station_slug=station, admin_username=admin_param)
     shop_name = request.args.get("shop_name", "").strip() or branding.get("shop_name", "")
     brand_color = request.args.get("color", "").strip() or branding.get("brand_color", "#4f46e5")
@@ -2052,6 +2114,12 @@ def api_qr():
         auth_err = _check_qr_download_auth(db, station, admin_param)
         if auth_err is not None:
             return auth_err
+
+    role = str(session.get("admin_role") or "")
+    if role in ("admin", "sub_user") and not admin_param:
+        admin_param = str(session.get("admin_parent") or session.get("admin_user") or "")
+    if admin_param:
+        target_url = _ensure_admin_in_qr_url(target_url, admin_param)
 
     branding = get_shop_branding(db, settings, station_slug=station, admin_username=admin_param)
 
@@ -2745,6 +2813,15 @@ def api_draft_submit(draft_id: str):
     else:
         customer_name = str(payload.get("customer_name") or "").strip()
         customer_phone = str(payload.get("customer_phone") or "").strip()[:32]
+    from services.security_service import validate_person_name, validate_phone_number
+    ok_name, clean_name, err_name = validate_person_name(customer_name, "Customer name", required=False)
+    if not ok_name:
+        return jsonify({"error": err_name}), 400
+    customer_name = clean_name
+    ok_phone, clean_phone, err_phone = validate_phone_number(customer_phone, "Phone number", required=False)
+    if not ok_phone:
+        return jsonify({"error": err_phone}), 400
+    customer_phone = clean_phone
     customer_email = str(payload.get("customer_email") or "").strip()[:120]
     station = str(payload.get("station") or draft["station"] or "Counter 1").strip()[:60]
     notes = str(payload.get("notes") or "").strip()[:500]
@@ -2812,7 +2889,8 @@ def api_draft_submit(draft_id: str):
 
     token = generate_token(db)
     now = datetime.now(timezone.utc).isoformat()
-    owner_admin = resolve_station_owner(db, station)
+    explicit_owner = str(payload.get("admin") or request.args.get("admin") or session.get("customer_owner_admin") or "").strip()
+    owner_admin = explicit_owner if explicit_owner else resolve_station_owner(db, station)
     db.execute(
         """
         INSERT INTO print_jobs (
@@ -2961,11 +3039,17 @@ def api_jobs():
     if header != b"%PDF-":
         return jsonify({"error": "Invalid PDF file. Please upload a valid .pdf document."}), 400
 
+    from services.security_service import validate_person_name, validate_phone_number
     customer_name = (request.form.get("customer_name") or "").strip()
-    if not customer_name:
-        return jsonify({"error": "Customer name is required."}), 400
-
+    ok_name, clean_name, err_name = validate_person_name(customer_name, "Customer name", required=True)
+    if not ok_name:
+        return jsonify({"error": err_name}), 400
+    customer_name = clean_name
     customer_phone = (request.form.get("customer_phone") or "").strip()[:32]
+    ok_phone, clean_phone, err_phone = validate_phone_number(customer_phone, "Phone number", required=False)
+    if not ok_phone:
+        return jsonify({"error": err_phone}), 400
+    customer_phone = clean_phone
     customer_email = (request.form.get("customer_email") or "").strip()[:120]
     station = (request.form.get("station") or "Counter 1").strip()[:60]
     notes = (request.form.get("notes") or "").strip()[:500]
@@ -3044,7 +3128,8 @@ def api_jobs():
 
     token = generate_token(db)
     now = datetime.now(timezone.utc).isoformat()
-    owner_admin = resolve_station_owner(db, station)
+    explicit_owner = str(payload.get("admin") or request.args.get("admin") or session.get("customer_owner_admin") or "").strip()
+    owner_admin = explicit_owner if explicit_owner else resolve_station_owner(db, station)
     db.execute(
         """
         INSERT INTO print_jobs (

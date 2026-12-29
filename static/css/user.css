@@ -773,3 +773,52 @@ html, body {
   border-color: var(--accent);
   color: var(--accent);
 }
+
+/* Smooth page entrance, mobile tap polish, and dark-mode contrast fixes */
+@keyframes pfFadeUp {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.user-main {
+  animation: pfFadeUp 0.22s ease-out;
+}
+.choice-btn:active,
+.page-chip:active,
+.copies-stepper button:active {
+  transform: scale(0.97);
+}
+html.dark .choice-btn,
+html.dark .copies-stepper button,
+html.dark .page-chip,
+html.dark .file-change-btn,
+html.dark .btn-u-back {
+  background: #1e293b;
+  color: #f1f5f9;
+  border-color: rgba(148, 163, 184, 0.3);
+}
+html.dark .choice-btn.active {
+  background: rgba(99, 102, 241, 0.22);
+  border-color: #818cf8;
+  color: #e0e7ff;
+}
+html.dark .choice-btn.active .choice-title {
+  color: #c7d2fe;
+}
+html.dark .page-chip.selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+html.dark .bottom-bar {
+  background: rgba(15, 23, 42, 0.94);
+  border-top-color: rgba(148, 163, 184, 0.22);
+}
+@media (prefers-reduced-motion: reduce) {
+  .user-main,
+  .choice-btn,
+  .page-chip,
+  .btn-u {
+    animation: none !important;
+    transition: none !important;
+  }
+}

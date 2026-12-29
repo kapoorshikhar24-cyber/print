@@ -419,13 +419,28 @@
             </table>
           </div>
         </div>
+
+        <!-- 5. Live .bat Agent Condition & Error Logs for This Admin -->
+        <div class="card" style="margin:0;padding:1rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.55rem;gap:0.5rem;flex-wrap:wrap;">
+            <strong style="font-size:0.95rem;">5. Live .bat Agent Condition &amp; Error Logs</strong>
+            <button type="button" class="btn btn-secondary btn-sm" id="maRefreshAgentLogsBtn">Refresh .bat Logs</button>
+          </div>
+          <div class="table-wrap" style="max-height:220px;overflow-y:auto;">
+            <table>
+              <thead><tr><th>Time</th><th>Level</th><th>Event</th><th>Condition / Error &amp; OS</th></tr></thead>
+              <tbody id="maAgentLogsBody"><tr><td colspan="4" class="hint">Loading .bat agent logs…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="{{ url_for('static', filename='js/loading_overlay.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/loading_overlay.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/field_validation.js') }}"></script>
   <script>
     const toastEl = document.getElementById('toast');
     let toastTimer = null;
@@ -634,7 +649,7 @@
       const maSvgBtn = document.getElementById('maDownloadSvgBtn');
       if (maSvgBtn) {
         const base = (document.getElementById('qrBaseUrl')?.value || window.location.origin).replace(/\/+$/, '');
-        const target = `${base}/print?station=${encodeURIComponent(a.username)}`;
+        const target = `${base}/print?admin=${encodeURIComponent(a.username)}&station=${encodeURIComponent(a.username)}`;
         maSvgBtn.href = `/api/qr/svg?url=${encodeURIComponent(target)}&station=${encodeURIComponent(a.username)}&admin=${encodeURIComponent(a.username)}&download=1`;
       }
 
@@ -661,7 +676,37 @@
         .catch(() => {
           document.getElementById('maLogsBody').innerHTML = '<tr><td colspan="3" class="hint">Could not load activity logs.</td></tr>';
         });
+      loadMaAgentLogs(a.username);
     }
+
+    function loadMaAgentLogs(username) {
+      const body = document.getElementById('maAgentLogsBody');
+      if (!body || !username) return;
+      body.innerHTML = '<tr><td colspan="4" class="hint">Loading .bat agent logs…</td></tr>';
+      fetch(`/api/admin/agent-logs?admin=${encodeURIComponent(username)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((ad) => {
+          const rows = (ad && ad.logs) ? ad.logs : [];
+          body.innerHTML = rows.length
+            ? rows.map((l) => {
+                const lv = (l.level || 'info').toLowerCase();
+                const cls = lv === 'error' ? 'badge-cancelled' : (lv === 'warn' ? 'badge-queued' : 'badge-ready');
+                return `<tr>
+                  <td class="hint" style="white-space:nowrap;">${esc((l.created_at || '').replace('T', ' ').slice(0, 19))}</td>
+                  <td><span class="badge ${cls}">${esc(lv.toUpperCase())}</span></td>
+                  <td><code>${esc(l.event || '')}</code></td>
+                  <td>${esc(l.message || '')}${l.os_info ? `<div class="hint">${esc(l.os_info)}</div>` : ''}</td>
+                </tr>`;
+              }).join('')
+            : '<tr><td colspan="4" class="hint">No .bat agent logs reported yet for this admin.</td></tr>';
+        })
+        .catch(() => {
+          body.innerHTML = '<tr><td colspan="4" class="hint">Could not load .bat agent logs.</td></tr>';
+        });
+    }
+    document.getElementById('maRefreshAgentLogsBtn')?.addEventListener('click', () => {
+      if (currentMaUser) loadMaAgentLogs(currentMaUser);
+    });
 
     document.getElementById('maVisitBtn')?.addEventListener('click', () => { if (currentMaUser) visitAdmin(currentMaUser); });
     document.getElementById('maToggleBtn')?.addEventListener('click', async () => {

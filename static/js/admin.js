@@ -102,7 +102,9 @@
     if (!qrBaseUrl || !qrStation || !qrTargetUrl || !qrImage) return;
     const base = (qrBaseUrl.value || '').trim().replace(/\/+$/, '');
     const station = (qrStation.value || '').trim() || 'Counter 1';
-    const target = `${base}/print?station=${encodeURIComponent(station)}`;
+    const target = adminUser
+      ? `${base}/print?admin=${encodeURIComponent(adminUser)}&station=${encodeURIComponent(station)}`
+      : `${base}/print?station=${encodeURIComponent(station)}`;
     const qrParams = `url=${encodeURIComponent(target)}&station=${encodeURIComponent(station)}&admin=${encodeURIComponent(adminUser)}`;
     qrTargetUrl.value = target;
     qrImage.src = `/api/qr?${qrParams}&size=10`;
@@ -1088,7 +1090,9 @@
     if (!img) return;
     const base = (qrBaseUrl?.value || window.location.origin).replace(/\/+$/, '');
     const st = (qrStation?.value || 'Counter 1').trim();
-    const target = `${base}/print?station=${encodeURIComponent(st)}`;
+    const target = adminUser
+      ? `${base}/print?admin=${encodeURIComponent(adminUser)}&station=${encodeURIComponent(st)}`
+      : `${base}/print?station=${encodeURIComponent(st)}`;
     const name = encodeURIComponent(document.getElementById('brShopName')?.value || '');
     const color = encodeURIComponent(document.getElementById('brColor')?.value || '#4f46e5');
     const accent = encodeURIComponent(document.getElementById('brAccent')?.value || '#0f172a');
